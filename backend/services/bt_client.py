@@ -19,6 +19,7 @@ _watchers: dict[str, asyncio.Task[None]] = {}
 _broadcaster_task: asyncio.Task[None] | None = None
 _l3_sweeper_task: asyncio.Task[None] | None = None
 _archived_submitted: set[str] = set()
+_l3_confirmed: set[str] = set()
 
 
 def get_base_url() -> str | None:
@@ -259,19 +260,20 @@ async def run_liked_l3_sweep_once(
 
     for magnet, hash_str in rows:
         h = (hash_str or "").strip().lower()
-        if not h or h in _archived_submitted:
+        if not h or h in _l3_confirmed:
             continue
         try:
             chk = await client.get(f"{omesh}/api/check/{h}", headers=headers, timeout=5.0)
             if chk.status_code == 200 and chk.json().get("source") == "ostore":
                 await reclaim_l1_if_archived(h)
+                _l3_confirmed.add(h)
                 _archived_submitted.add(h)
                 continue
         except Exception as exc:
             log.debug(f"Idle L3 sweeper check failed for {h[:12]}: {exc}")
             continue
 
-        if can_dispatch and dispatched is None:
+        if can_dispatch and dispatched is None and h not in _archived_submitted:
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
             if await submit_bt_archive_job(h, raw_magnet):
                 log.info(f"Idle L3 sweeper queued liked title {h[:12]}... for bt_archive")

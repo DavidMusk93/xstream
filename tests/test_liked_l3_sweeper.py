@@ -55,6 +55,7 @@ async def test_liked_l3_sweeper_skips_archived_and_dispatches_one(monkeypatch: p
     monkeypatch.setenv("XSTREAM_OMESH_URL", "http://127.0.0.1:8767")
     monkeypatch.setenv("XSTREAM_BT_URL", "http://127.0.0.1:8766")
     monkeypatch.setattr(bt_client, "_archived_submitted", set())
+    monkeypatch.setattr(bt_client, "_l3_confirmed", set())
     monkeypatch.setattr(bt_client, "_watchers", {})
 
     fake = _FakeAsyncClient(
@@ -98,6 +99,7 @@ async def test_liked_l3_sweeper_skips_archived_and_dispatches_one(monkeypatch: p
 async def test_liked_l3_sweeper_waits_when_peers_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XSTREAM_OMESH_URL", "http://127.0.0.1:8767")
     monkeypatch.setattr(bt_client, "_archived_submitted", set())
+    monkeypatch.setattr(bt_client, "_l3_confirmed", set())
     monkeypatch.setattr(bt_client, "_watchers", {})
 
     fake = _FakeAsyncClient(
@@ -122,3 +124,45 @@ async def test_liked_l3_sweeper_waits_when_peers_busy(monkeypatch: pytest.Monkey
     )
     assert dispatched is None
     assert fake.posted == []
+
+
+@pytest.mark.asyncio
+async def test_liked_l3_sweeper_reclaims_l1_after_submitted_job_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XSTREAM_OMESH_URL", "http://127.0.0.1:8767")
+    monkeypatch.setenv("XSTREAM_BT_URL", "http://127.0.0.1:8766")
+    monkeypatch.setattr(bt_client, "_archived_submitted", set())
+    monkeypatch.setattr(bt_client, "_l3_confirmed", set())
+    monkeypatch.setattr(bt_client, "_watchers", {})
+
+    h = "eeee" * 10
+    fake = _FakeAsyncClient(
+        nodes_payload={
+            "node_id": "cc",
+            "peers": [
+                {
+                    "id": "rn",
+                    "healthy": True,
+                    "bt_enabled": True,
+                    "active_jobs": 0,
+                    "free_disk_bytes": 30 * 1024**3,
+                }
+            ],
+        },
+        check_sources={h: "local-bt"},
+        local_l1_hashes={h},
+    )
+    monkeypatch.setattr(bt_client, "_get_client", lambda: fake)
+
+    rows = [(f"magnet:?xt=urn:btih:{h}", h)]
+    # Sweep 1: dispatches bt_archive (adds h to _archived_submitted, not _l3_confirmed)
+    assert await bt_client.run_liked_l3_sweep_once(lambda: rows) == h
+    assert fake.deleted == []
+
+    # Worker finishes and uploads to ostore L3
+    fake._check_sources[h] = "ostore"
+    # Sweep 2: must still check h and reclaim its local L1 cache
+    assert await bt_client.run_liked_l3_sweep_once(lambda: rows) is None
+    assert any(u.endswith(f"/api/cache/{h}") for u in fake.deleted)
+    assert h in bt_client._l3_confirmed
