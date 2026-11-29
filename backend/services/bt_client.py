@@ -20,6 +20,8 @@ _broadcaster_task: asyncio.Task[None] | None = None
 _l3_sweeper_task: asyncio.Task[None] | None = None
 _archived_submitted: set[str] = set()
 _l3_confirmed: set[str] = set()
+_submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
+_retry_counts: dict[str, int] = {}  # hash -> failed attempts count
 
 
 def get_base_url() -> str | None:
@@ -95,6 +97,14 @@ async def submit_bt_archive_job(hash_str: str, magnet: str) -> bool:
             timeout=5.0,
         )
         if resp.status_code < 400:
+            try:
+                rec = resp.json()
+                job_id = str(rec.get("id") or "")
+                node_id = str(rec.get("node_id") or "")
+                if job_id:
+                    _submitted_jobs[h] = (job_id, node_id)
+            except Exception:
+                pass
             log.info(f"omesh bt_archive queued (target=auto) for {h[:12]}...")
             return True
         _archived_submitted.discard(h)
@@ -189,46 +199,53 @@ def start_progress_broadcaster() -> None:
         pass
 
 
-_L3_MIN_FREE_BYTES = 10 * 1024 * 1024 * 1024  # 10 GiB
+_L3_JOB_DISK_BYTES = 15 * 1024 * 1024 * 1024  # 15 GiB per concurrent bt_archive job
 _L3_MAX_PEER_ACTIVE_JOBS = 2
 _L3_MAX_DISPATCH_PER_SWEEP = 3
+_L3_MAX_RETRIES = 3
 
 
-async def _idle_archive_slots(omesh: str) -> int:
-    """Return number of idle bt_archive slots across local cc and healthy BT peers (0 if streaming)."""
+async def _idle_archive_slots(omesh: str) -> tuple[int, dict[str, str]]:
+    """Return (available_slots, node_id->base_url map) using disk- and load-aware capacity."""
     if _watchers:
-        return 0
+        return 0, {}
     client = _get_client()
     headers = _omesh_headers()
     slots = 0
+    node_urls: dict[str, str] = {}
 
     try:
         resp = await client.get(f"{omesh}/mesh/nodes", headers=headers, timeout=5.0)
         if resp.status_code != 200:
-            return 0
+            return 0, {}
         payload = resp.json()
         node_id = str(payload.get("node_id") or "")
+        if node_id:
+            node_urls[node_id] = omesh
         peers = payload.get("peers") or []
     except Exception as exc:
         log.debug(f"Idle L3 sweeper /mesh/nodes check failed: {exc}")
-        return 0
+        return 0, {}
 
     for peer in peers:
-        if (
-            peer.get("healthy")
-            and peer.get("bt_enabled")
-            and int(peer.get("free_disk_bytes") or 0) >= _L3_MIN_FREE_BYTES
-        ):
+        pid = str(peer.get("id") or "")
+        purl = str(peer.get("url") or "").rstrip("/")
+        if pid and purl:
+            node_urls[pid] = purl
+        if peer.get("healthy") and peer.get("bt_enabled"):
+            free_bytes = int(peer.get("free_disk_bytes") or 0)
+            max_for_disk = min(_L3_MAX_PEER_ACTIVE_JOBS, free_bytes // _L3_JOB_DISK_BYTES)
             active = int(peer.get("active_jobs") or 0)
-            if active < _L3_MAX_PEER_ACTIVE_JOBS:
-                slots += _L3_MAX_PEER_ACTIVE_JOBS - active
+            if active < max_for_disk:
+                slots += max_for_disk - active
 
     # Local cc node can also run bt_archive when xstream_bt is enabled and disk has headroom.
     if is_enabled():
         try:
             st = os.statvfs("/")
             local_free = st.f_bavail * st.f_frsize
-            if local_free >= _L3_MIN_FREE_BYTES:
+            max_local = min(_L3_MAX_PEER_ACTIVE_JOBS, local_free // _L3_JOB_DISK_BYTES)
+            if max_local > 0:
                 jobs_resp = await client.get(f"{omesh}/mesh/jobs", headers=headers, timeout=5.0)
                 if jobs_resp.status_code == 200:
                     jobs = jobs_resp.json() or []
@@ -238,12 +255,48 @@ async def _idle_archive_slots(omesh: str) -> int:
                         if (not node_id or j.get("node_id") == node_id)
                         and j.get("state") in ("queued", "running")
                     )
-                    if local_active < _L3_MAX_PEER_ACTIVE_JOBS:
-                        slots += _L3_MAX_PEER_ACTIVE_JOBS - local_active
+                    if local_active < max_local:
+                        slots += max_local - local_active
         except Exception as exc:
             log.debug(f"Idle L3 sweeper local /mesh/jobs check failed: {exc}")
 
-    return min(slots, _L3_MAX_DISPATCH_PER_SWEEP)
+    return min(slots, _L3_MAX_DISPATCH_PER_SWEEP), node_urls
+
+
+async def _check_failed_submitted_job(
+    client: httpx.AsyncClient,
+    omesh: str,
+    headers: dict[str, str],
+    node_urls: dict[str, str],
+    h: str,
+) -> bool:
+    """If a previously submitted job failed or vanished (404), clear it for retry (up to _L3_MAX_RETRIES)."""
+    entry = _submitted_jobs.get(h)
+    if not entry:
+        return False
+    job_id, node_id = entry
+    target_url = node_urls.get(node_id) or omesh
+    try:
+        resp = await client.get(f"{target_url}/mesh/jobs/{job_id}", headers=headers, timeout=5.0)
+    except Exception:
+        return False
+    state = ""
+    if resp.status_code == 200:
+        try:
+            state = str(resp.json().get("state") or "")
+        except Exception:
+            state = ""
+    if resp.status_code == 404 or state == "failed":
+        retries = _retry_counts.get(h, 0) + 1
+        _retry_counts[h] = retries
+        _submitted_jobs.pop(h, None)
+        _archived_submitted.discard(h)
+        log.warning(
+            f"Idle L3 sweeper detected failed/lost job {job_id} for {h[:12]}... "
+            f"(attempt {retries}/{_L3_MAX_RETRIES})"
+        )
+        return retries <= _L3_MAX_RETRIES
+    return False
 
 
 async def reclaim_l1_if_archived(hash_str: str) -> bool:
@@ -270,11 +323,11 @@ async def reclaim_l1_if_archived(hash_str: str) -> bool:
 async def run_liked_l3_sweep_once(
     fetch_liked_fn: Callable[[], list[tuple[str | None, str | None]]],
 ) -> str | None:
-    """Reclaim L1 caches for L3-archived liked titles and dispatch up to available idle slots."""
+    """Reclaim L1 caches for L3-archived liked titles, retry failed jobs, and dispatch idle slots."""
     omesh = get_omesh_url()
     if not omesh:
         return None
-    remaining_slots = await _idle_archive_slots(omesh)
+    remaining_slots, node_urls = await _idle_archive_slots(omesh)
 
     from core.db.write_queue import db_read
 
@@ -293,12 +346,20 @@ async def run_liked_l3_sweep_once(
                 await reclaim_l1_if_archived(h)
                 _l3_confirmed.add(h)
                 _archived_submitted.add(h)
+                _submitted_jobs.pop(h, None)
                 continue
         except Exception as exc:
             log.debug(f"Idle L3 sweeper check failed for {h[:12]}: {exc}")
             continue
 
-        if remaining_slots > 0 and h not in _archived_submitted:
+        if h in _archived_submitted:
+            await _check_failed_submitted_job(client, omesh, headers, node_urls, h)
+
+        if (
+            remaining_slots > 0
+            and h not in _archived_submitted
+            and _retry_counts.get(h, 0) < _L3_MAX_RETRIES
+        ):
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
             if await submit_bt_archive_job(h, raw_magnet):
                 log.info(f"Idle L3 sweeper queued liked title {h[:12]}... for bt_archive")
