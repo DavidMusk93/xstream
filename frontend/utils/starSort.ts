@@ -1,12 +1,12 @@
 import type { Star } from '~/types/api'
 
-export type StarSort = 'works' | 'added'
+export type StarSort = 'works' | 'added' | 'liked'
 
 export const STAR_SORT_STORAGE_KEY = 'xstream.starSort'
 
 /** Parse persisted sort; unknown values fall back to newest-work order. */
 export function parseStarSort(raw: string | null | undefined): StarSort {
-  return raw === 'added' || raw === 'works' ? raw : 'works'
+  return raw === 'added' || raw === 'works' || raw === 'liked' ? raw : 'works'
 }
 
 export function parseAddedAt(iso: string | null | undefined): number {
@@ -53,6 +53,23 @@ export function sortStarsForDisplay(list: Star[], mode: StarSort): Star[] {
     })
     return { ...star, titles }
   })
+
+  if (mode === 'liked') {
+    const likedOnly = sorted
+      .map(star => ({
+        ...star,
+        titles: (star.titles ?? []).filter(t => t.user_liked),
+      }))
+      .filter(star => star.titles.length > 0)
+    return likedOnly.sort((a, b) => {
+      const ra = parseReleaseDate(a.titles?.[0]?.date)
+      const rb = parseReleaseDate(b.titles?.[0]?.date)
+      if (ra !== rb) return rb - ra
+      const da = parseDiscoveredAt(a.titles?.[0]?.discovered_at)
+      const db = parseDiscoveredAt(b.titles?.[0]?.discovered_at)
+      return db - da
+    })
+  }
 
   if (mode === 'added') {
     return sorted.sort(

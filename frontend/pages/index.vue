@@ -58,7 +58,7 @@
           <p class="eyebrow rise relative flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <span class="text-accent">00</span>
             <span>Your collection</span>
-            <StarSortToggle v-model="starSort" />
+            <StarSortToggle v-model="starSort" :liked-count="likedCount" />
             <span class="h-px w-10 bg-black/10 max-sm:hidden" aria-hidden="true" />
           </p>
           <h1 class="rise relative mt-3 text-[40px] sm:text-[56px] font-bold text-foreground leading-[1.02]" style="--rise-delay: 0.08s">
@@ -103,12 +103,21 @@
 
         <!-- Empty state -->
         <div v-else-if="displayStars.length === 0" class="text-center py-32">
-          <p class="text-[22px] font-bold text-foreground">No stars yet</p>
-          <p class="mt-1.5 text-[15px] text-foreground-muted">Follow someone to start tracking their releases.</p>
-          <div class="mt-7 flex items-center justify-center gap-2.5">
-            <button class="btn btn-primary" @click="addOpen = true">Follow a Star</button>
-            <NuxtLink to="/search" class="btn btn-secondary">Search</NuxtLink>
-          </div>
+          <template v-if="starSort === 'liked'">
+            <p class="text-[22px] font-bold text-foreground">No liked titles yet</p>
+            <p class="mt-1.5 text-[15px] text-foreground-muted">Tap the heart on any title to save it here and archive it to L3.</p>
+            <div class="mt-7 flex items-center justify-center gap-2.5">
+              <button class="btn btn-primary" @click="starSort = 'works'">Browse Latest</button>
+            </div>
+          </template>
+          <template v-else>
+            <p class="text-[22px] font-bold text-foreground">No stars yet</p>
+            <p class="mt-1.5 text-[15px] text-foreground-muted">Follow someone to start tracking their releases.</p>
+            <div class="mt-7 flex items-center justify-center gap-2.5">
+              <button class="btn btn-primary" @click="addOpen = true">Follow a Star</button>
+              <NuxtLink to="/search" class="btn btn-secondary">Search</NuxtLink>
+            </div>
+          </template>
         </div>
 
         <!-- Star shelves -->
@@ -199,6 +208,12 @@ const deletedCodes = ref<Set<string>>(new Set())
 // filters.py) and never reach the API. The backend orders stars by newest
 // work; "Added" reorders by follow time (added_at) on the client.
 const { starSort } = useStarSort()
+
+const likedCount = computed(() =>
+  (stars.value ?? [])
+    .filter(s => !deletedCodes.value.has(s.code))
+    .reduce((acc, s) => acc + (s.titles ?? []).filter(t => t.user_liked).length, 0),
+)
 
 const displayStars = computed(() => {
   const list = (stars.value ?? []).filter(s => !deletedCodes.value.has(s.code))

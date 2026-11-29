@@ -27,11 +27,29 @@
     >
       Added
     </button>
+    <button
+      type="button"
+      role="radio"
+      class="h-7 px-2.5 rounded-full text-[12px] font-medium transition-all duration-300 ease-spring active:scale-[0.95] active:duration-100 inline-flex items-center gap-1"
+      :class="model === 'liked'
+        ? 'bg-accent text-white shadow-[0_2px_10px_rgba(255,55,95,0.28)] scale-[1.02]'
+        : 'text-foreground-muted hover:text-foreground hover:bg-black/[0.05] hover:scale-[1.01]'"
+      :aria-checked="model === 'liked' ? 'true' : 'false'"
+      title="Only your liked titles"
+      @click="model = 'liked'"
+    >
+      <span>Liked</span>
+      <span v-if="likedCount && likedCount > 0" class="tabular-nums opacity-80">{{ likedCount }}</span>
+    </button>
   </span>
 </template>
 
 <script setup lang="ts">
 import type { StarSort } from '~/utils/starSort'
+
+defineProps<{
+  likedCount?: number
+}>()
 
 const model = defineModel<StarSort>({ required: true })
 </script>
