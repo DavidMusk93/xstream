@@ -608,12 +608,20 @@ async def like_title(request: LikeRequest, req: Request) -> LikeResponse:
             from backend.routers.torrents import _resolve_magnet
             resolved = await db_read(_resolve_magnet, magnet)
             if bt_client.is_enabled():
-                res = await bt_client.add_torrent(resolved, prefetch=False)
-                if res and res.get("hash"):
-                    await bt_client.set_pin(res["hash"], pinned=True)
-                    asyncio.create_task(bt_client.submit_bt_archive_job(res["hash"], resolved))
+                if bt_client.get_omesh_url():
+                    # Route archival through the load-aware L3 sweeper so burst likes
+                    # never flood DHT/disk slots on cc/cc2/rn.
+                    if magnet_hash:
+                        await bt_client.set_pin(magnet_hash, pinned=True)
+                    bt_client.trigger_l3_sweep_now()
                     downloaded = True
-                    log.info(f"like_title: auto-download + bt_archive via xstream_bt/omesh {code} -> {res['hash'][:12]}...")
+                    log.info(f"like_title: queued load-aware L3 archive sweep for {code}")
+                else:
+                    res = await bt_client.add_torrent(resolved, prefetch=False)
+                    if res and res.get("hash"):
+                        await bt_client.set_pin(res["hash"], pinned=True)
+                        downloaded = True
+                        log.info(f"like_title: auto-download via xstream_bt {code} -> {res['hash'][:12]}...")
             else:
                 info = await asyncio.to_thread(engine.add_torrent, resolved, prefetch=False)
                 if info:

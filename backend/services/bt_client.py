@@ -19,6 +19,7 @@ _client: httpx.AsyncClient | None = None
 _watchers: dict[str, asyncio.Task[None]] = {}
 _broadcaster_task: asyncio.Task[None] | None = None
 _l3_sweeper_task: asyncio.Task[None] | None = None
+_l3_sweep_wakeup: asyncio.Event | None = None
 _archived_submitted: set[str] = set()
 _l3_confirmed: set[str] = set()
 _submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
@@ -372,6 +373,12 @@ async def run_liked_l3_sweep_once(
     return first_dispatched
 
 
+def trigger_l3_sweep_now() -> None:
+    """Wake the load-aware L3 sweeper immediately (non-blocking, coalesced)."""
+    if _l3_sweep_wakeup is not None:
+        _l3_sweep_wakeup.set()
+
+
 def start_liked_l3_sweeper(
     fetch_liked_fn: Callable[[], list[tuple[str | None, str | None]]],
     *,
@@ -379,21 +386,32 @@ def start_liked_l3_sweeper(
     interval: float = 120.0,
 ) -> None:
     """Start periodic idle background archival of user-liked titles to ostore L3."""
-    global _l3_sweeper_task
+    global _l3_sweeper_task, _l3_sweep_wakeup
     if not get_omesh_url():
         return
     if _l3_sweeper_task is not None and not _l3_sweeper_task.done():
         return
+    _l3_sweep_wakeup = asyncio.Event()
 
     async def _loop() -> None:
         try:
             await asyncio.sleep(initial_delay)
             while True:
+                if _l3_sweep_wakeup is not None:
+                    _l3_sweep_wakeup.clear()
                 try:
                     await run_liked_l3_sweep_once(fetch_liked_fn)
                 except Exception as exc:
                     log.warning(f"Idle L3 sweeper cycle failed: {exc}")
-                await asyncio.sleep(interval)
+                if _l3_sweep_wakeup is not None:
+                    try:
+                        await asyncio.wait_for(_l3_sweep_wakeup.wait(), timeout=interval)
+                        # Small debounce so rapid burst likes coalesce into one load-aware sweep.
+                        await asyncio.sleep(2.0)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(interval)
         except asyncio.CancelledError:
             pass
 
