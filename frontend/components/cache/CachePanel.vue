@@ -21,29 +21,93 @@
         v-if="isOpen"
         class="popover fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[calc(env(safe-area-inset-top)+60px)] sm:top-full sm:mt-2 sm:w-[420px] max-h-[calc(100dvh-84px)] origin-top-right overflow-hidden flex flex-col z-50"
       >
-        <!-- Header -->
-        <div class="px-5 pt-5 pb-4">
-          <div class="flex items-baseline justify-between gap-3">
-            <h3 class="text-[17px] font-semibold text-foreground">Downloads</h3>
-            <span class="text-[13px] text-foreground-muted tabular-nums">
-              {{ metrics?.used_human ?? '0 B' }} of {{ metrics?.max_human ?? '0 B' }}
-            </span>
+        <!-- Header: L1 / L2 / L3 storage breakdown -->
+        <div class="px-5 pt-5 pb-3.5 space-y-3">
+          <div>
+            <div class="flex items-baseline justify-between gap-3">
+              <h3 class="text-[16px] font-semibold text-foreground">L1 Hot Cache</h3>
+              <span class="text-[12px] text-foreground-muted tabular-nums">
+                {{ metrics?.used_human ?? '0 B' }} / {{ metrics?.max_human ?? '0 B' }}
+              </span>
+            </div>
+            <div class="mt-2 h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
+              <div
+                class="h-full rounded-full transition-[width] duration-700 ease-spring"
+                :class="usedPct > 90 ? 'bg-danger' : usedPct > 70 ? 'bg-warning' : 'bg-foreground/70'"
+                :style="{ width: `${Math.min(usedPct, 100)}%` }"
+              />
+            </div>
+            <div class="mt-1.5 flex items-center justify-between text-[11px] text-foreground-muted tabular-nums">
+              <span>{{ items.length }} items · {{ activeCount }} active</span>
+              <span v-if="tiers?.l2?.available_human">Disk {{ tiers.l2.available_human }} free</span>
+            </div>
           </div>
-          <div class="mt-3 h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
-            <div
-              class="h-full rounded-full transition-[width] duration-700 ease-spring"
-              :class="usedPct > 90 ? 'bg-danger' : usedPct > 70 ? 'bg-warning' : 'bg-foreground/70'"
-              :style="{ width: `${Math.min(usedPct, 100)}%` }"
-            />
+
+          <div v-if="tiers?.l3" class="pt-2.5 border-t border-black/[0.05]">
+            <div class="flex items-baseline justify-between gap-3">
+              <div class="flex items-center gap-1.5">
+                <span class="w-1.5 h-1.5 rounded-full" :class="tiers.l3.healthy ? 'bg-sky-500' : 'bg-danger'" />
+                <span class="text-[13px] font-semibold text-foreground">L3 Cloud Archive</span>
+              </div>
+              <span class="text-[12px] text-foreground-muted tabular-nums">
+                {{ tiers.l3.available_human }} free / {{ tiers.l3.total_human }}
+              </span>
+            </div>
+            <div class="mt-1.5 h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
+              <div
+                class="h-full rounded-full bg-sky-500 transition-[width] duration-700 ease-spring"
+                :style="{ width: `${Math.min(l3UsedPct, 100)}%` }"
+              />
+            </div>
+            <div class="mt-1.5 flex items-center justify-between text-[11px] text-foreground-muted tabular-nums">
+              <span>{{ tiers.l3.archived_count }} archived · instant cloud stream</span>
+              <span v-if="refreshing" class="spinner w-3 h-3 text-foreground-muted/60" />
+            </div>
           </div>
-          <div class="mt-2 flex items-center justify-between text-[12px] text-foreground-muted tabular-nums">
-            <span>{{ items.length }} items · {{ activeCount }} active</span>
-            <span v-if="refreshing" class="spinner w-3 h-3 text-foreground-muted/60" />
+
+          <!-- Tier view tabs -->
+          <div class="flex items-center gap-1 pt-0.5">
+            <button
+              type="button"
+              class="h-7 px-2.5 rounded-full text-[12px] font-medium transition"
+              :class="activeTab === 'l1' ? 'bg-foreground text-white' : 'text-foreground-muted hover:bg-black/[0.05]'"
+              @click="activeTab = 'l1'"
+            >
+              L1 Active ({{ enrichedItems.length }})
+            </button>
+            <button
+              type="button"
+              class="h-7 px-2.5 rounded-full text-[12px] font-medium transition"
+              :class="activeTab === 'l3' ? 'bg-sky-600 text-white' : 'text-foreground-muted hover:bg-black/[0.05]'"
+              @click="activeTab = 'l3'"
+            >
+              L3 Cloud ({{ l3ArchivedItems.length }})
+            </button>
           </div>
         </div>
 
         <!-- List -->
         <div class="flex-1 overflow-y-auto min-h-0 px-2 pb-2 border-t border-black/[0.05]">
+          <template v-if="activeTab === 'l3'">
+            <div v-if="l3ArchivedItems.length === 0" class="py-12 text-center">
+              <p class="text-[15px] font-medium text-foreground">No L3 archives yet</p>
+              <p class="mt-1 text-[13px] text-foreground-muted">Liked titles are archived to Google Drive automatically.</p>
+            </div>
+            <div
+              v-for="item in l3ArchivedItems"
+              v-else
+              :key="item.hash"
+              class="list-row px-3 py-2.5 mt-1 rounded-2xl flex items-center justify-between gap-2"
+            >
+              <div class="min-w-0">
+                <p class="text-[14px] font-semibold text-foreground truncate">{{ item.code }}</p>
+                <p v-if="item.starName" class="text-[11px] text-foreground-muted truncate">{{ item.starName }}</p>
+              </div>
+              <span class="chip bg-sky-500/12 text-sky-600 shrink-0">L3 Cloud</span>
+            </div>
+          </template>
+
+          <template v-else>
           <div v-if="loading" class="p-3 space-y-3">
             <Skeleton v-for="n in 3" :key="n" class="h-20 w-full !rounded-2xl" />
           </div>
@@ -117,6 +181,7 @@
               </span>
             </div>
           </div>
+          </template>
         </div>
 
         <!-- Footer -->
@@ -161,7 +226,9 @@ const refreshing = ref(false)
 let unsubs: (() => void)[] = []
 let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
+const activeTab = ref<'l1' | 'l3'>('l1')
 const { getCacheItems, getCacheMetrics, deleteCache, pauseTorrent, resumeTorrent } = useApi()
+const { tiers, refreshTiers } = useCacheTiers()
 
 const WORK_CODE_RE = /[A-Z]{2,6}-\d{3,5}/i
 function extractCode(name?: string): string | null {
@@ -171,7 +238,7 @@ function extractCode(name?: string): string | null {
 }
 
 const hashToInfo = computed(() => {
-  const map: Record<string, { code: string; number: number }> = {}
+  const map: Record<string, { code: string; number: number; starName: string }> = {}
   for (const star of (props.stars || [])) {
     for (const t of (star.titles || [])) {
       if (t.magnet) {
@@ -179,13 +246,31 @@ const hashToInfo = computed(() => {
         if (match) {
           const hash = match[1].toLowerCase()
           if (!map[hash]) {
-            map[hash] = { code: t.code, number: t.number || 0 }
+            map[hash] = { code: t.code, number: t.number || 0, starName: star.name || '' }
           }
         }
       }
     }
   }
   return map
+})
+
+const l3ArchivedItems = computed(() => {
+  const hashes = tiers.value?.l3?.hashes || []
+  return hashes.map(h => {
+    const info = hashToInfo.value[h.toLowerCase()]
+    return {
+      hash: h,
+      code: info?.code || h.slice(0, 12),
+      starName: info?.starName || '',
+    }
+  }).sort((a, b) => a.code.localeCompare(b.code))
+})
+
+const l3UsedPct = computed(() => {
+  const used = tiers.value?.l3?.used_bytes || 0
+  const total = tiers.value?.l3?.total_bytes || 0
+  return total > 0 ? (used / total) * 100 : 0
 })
 
 const enrichedItems = computed(() => {
@@ -306,9 +391,13 @@ async function refresh(showLoading = false) {
   if (showLoading && items.value.length === 0) loading.value = true
   refreshing.value = true
   try {
-    const cacheData = await getCacheItems() as any
+    const [cacheData, cacheMetrics] = await Promise.all([
+      getCacheItems() as Promise<any>,
+      getCacheMetrics() as Promise<CacheMetrics>,
+      refreshTiers(showLoading),
+    ])
     items.value = cacheData.items || []
-    metrics.value = await getCacheMetrics() as CacheMetrics
+    metrics.value = cacheMetrics
   } catch (e) {
     console.error('refresh cache failed:', e)
   } finally {
@@ -369,13 +458,15 @@ async function clearAll() {
 let globalUnsubs: (() => void)[] = []
 
 onMounted(() => {
-  // Fetch lightweight metrics once on mount so the header indicator dot
-  // reflects active background downloads even before the popover is opened.
+  // Fetch lightweight metrics & L1/L2/L3 tier status once on mount so header
+  // indicator dots and StarCard L1/L3 badges populate before the popover opens.
   getCacheMetrics().then((m) => { metrics.value = m as CacheMetrics }).catch(() => {})
+  refreshTiers(false)
   const { onServerEvent } = useEventSource()
   globalUnsubs = [
     onServerEvent('cache.update', () => {
       getCacheMetrics().then((m) => { metrics.value = m as CacheMetrics }).catch(() => {})
+      refreshTiers(true)
     }),
   ]
 })

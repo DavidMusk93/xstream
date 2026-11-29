@@ -294,6 +294,16 @@
                   <div class="flex items-center flex-wrap gap-x-2 gap-y-1 text-[13px] font-medium text-foreground-muted tabular-nums">
                     <span v-if="activeTitle.date">{{ fmtDate(activeTitle.date) }}</span>
                     <span v-if="activeIsHd" class="chip bg-black/[0.06] text-foreground">HD</span>
+                    <span
+                      v-if="activeCacheTier === 'L3'"
+                      class="chip bg-sky-500/12 text-sky-600"
+                      title="Archived in Google Drive L3 — instant cloud playback"
+                    >L3 Cloud</span>
+                    <span
+                      v-else-if="activeCacheTier === 'L1'"
+                      class="chip bg-emerald-500/12 text-emerald-700"
+                      title="Cached in local L1 BitTorrent storage"
+                    >L1 Cached</span>
                     <span v-if="activeTitle.magnet_status === 'dead'" class="chip bg-danger/10 text-danger">Unavailable</span>
                   </div>
                   <h3 class="mt-2 text-[34px] sm:text-[48px] lg:text-[56px] font-bold text-foreground leading-[1] tracking-[-0.03em]">
@@ -426,6 +436,18 @@
             >
               <span class="text-[11px] font-semibold text-foreground/50">{{ title.code }}</span>
             </div>
+
+            <!-- Cache tier pill (top-left: L3 Cloud / L1 Local) -->
+            <span
+              v-if="getCacheTier(title.magnet) === 'L3'"
+              class="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-wide bg-black/55 text-sky-300 backdrop-blur-md pointer-events-none"
+              title="Archived in Google Drive L3"
+            >L3</span>
+            <span
+              v-else-if="getCacheTier(title.magnet) === 'L1'"
+              class="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-wide bg-black/55 text-emerald-300 backdrop-blur-md pointer-events-none"
+              title="Cached in local L1"
+            >L1</span>
 
             <!-- Per-title like toggle (always visible when liked, revealed on hover otherwise) -->
             <button
@@ -620,6 +642,7 @@ async function saveProfile() {
   }
 }
 const { likeTitle, deleteStar } = useApi()
+const { getCacheTier } = useCacheTiers()
 
 const id = computed(() => props.star.code.toLowerCase())
 const activeIndex = ref(0)
@@ -627,6 +650,7 @@ const activeIndex = ref(0)
 const pendingIndex = ref<number | null>(null)
 const displayIndex = computed(() => pendingIndex.value ?? activeIndex.value)
 const activeTitle = computed(() => props.star.titles?.[displayIndex.value] || null)
+const activeCacheTier = computed(() => getCacheTier(activeTitle.value?.magnet))
 const total = computed(() => props.star.titles?.length ?? 0)
 
 const HERO_TRACK_MS = 280
