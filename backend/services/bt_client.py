@@ -25,7 +25,7 @@ _l3_confirmed: set[str] = set()
 _submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
 _retry_counts: dict[str, int] = {}  # hash -> failed attempts count
 _tiers_cache: tuple[float, dict[str, Any]] | None = None
-_TIERS_CACHE_TTL = 30.0
+_TIERS_CACHE_TTL = 10.0
 
 
 def get_base_url() -> str | None:
@@ -852,7 +852,7 @@ async def _ensure_l3_confirmed_populated() -> set[str]:
 
 
 async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
-    """Aggregate L1 (xstream_bt + mesh peers), L2 (local ostore), and L3 (GDrive) capacity & hashes."""
+    """Aggregate L1/L2/L3 storage, per-node cluster health, and live L3 archive job queue."""
     global _tiers_cache
     now = time.monotonic()
     if not force and _tiers_cache is not None and (now - _tiers_cache[0]) < _TIERS_CACHE_TTL:
@@ -860,11 +860,12 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
 
     client = _get_client()
 
-    # 1. L1 local xstream_bt metrics + hashes
+    # 1. L1 local xstream_bt metrics + hashes + live download throughput
     l1_used = 0
     l1_max = 0
     l1_active = 0
     l1_total = 0
+    l1_down_bps = 0
     l1_hashes: list[str] = []
     if is_enabled():
         try:
@@ -882,6 +883,7 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
                     l1_hashes.append(h)
                 if it.get("state") == "downloading":
                     l1_active += 1
+                    l1_down_bps += int(it.get("download_rate") or 0)
         except Exception:
             pass
 
@@ -895,6 +897,7 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
     l3_healthy = False
     l3_total = 0
     l3_avail = 0
+    l3_rtt_ms: int | None = None
     try:
         r = await client.get(f"{ostore_url}/api/cluster/nodes", headers=ostore_headers, timeout=4.0)
         if r.status_code == 200:
@@ -906,10 +909,136 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
                     l3_healthy = bool(node.get("healthy"))
                     l3_total = int(node.get("disk_total_bytes") or 0)
                     l3_avail = int(node.get("disk_available_bytes") or 0)
+                    l3_rtt_ms = node.get("rtt_ms")
     except Exception as exc:
         log.debug(f"ostore /api/cluster/nodes probe failed: {exc}")
 
+    # 3. Cluster BT workers + live archive job queue across cc + peers
+    nodes_out: list[dict[str, Any]] = []
+    archive_jobs: list[dict[str, Any]] = []
+    omesh = get_omesh_url()
+    if omesh:
+        oheaders = _omesh_headers()
+        worker_specs: list[dict[str, Any]] = []
+        try:
+            nr = await client.get(f"{omesh}/mesh/nodes", headers=oheaders, timeout=3.0)
+            if nr.status_code == 200:
+                np = nr.json()
+                local_id = str(np.get("node_id") or "cc")
+                local_free = l2_free
+                if local_free == 0:
+                    try:
+                        st = os.statvfs("/")
+                        local_free = st.f_bavail * st.f_frsize
+                    except Exception:
+                        pass
+                worker_specs.append({
+                    "id": local_id,
+                    "url": omesh,
+                    "healthy": True,
+                    "rtt_ms": 0,
+                    "free_disk_bytes": local_free,
+                })
+                for p in np.get("peers") or []:
+                    worker_specs.append({
+                        "id": str(p.get("id") or ""),
+                        "url": str(p.get("url") or "").rstrip("/"),
+                        "healthy": bool(p.get("healthy")),
+                        "rtt_ms": p.get("rtt_ms"),
+                        "free_disk_bytes": int(p.get("free_disk_bytes") or 0),
+                    })
+        except Exception as exc:
+            log.debug(f"omesh /mesh/nodes probe failed: {exc}")
+
+        async def _fetch_node_jobs(spec: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            nid = spec["id"]
+            nurl = spec["url"]
+            free_b = int(spec["free_disk_bytes"] or 0)
+            max_jobs = min(_L3_MAX_PEER_ACTIVE_JOBS, free_b // _L3_JOB_DISK_BYTES)
+            running_n = 0
+            queued_n = 0
+            done_n = 0
+            failed_n = 0
+            jobs_for_node: list[dict[str, Any]] = []
+            if spec["healthy"] and nurl:
+                try:
+                    jr = await client.get(f"{nurl}/mesh/jobs", headers=oheaders, timeout=3.0)
+                    if jr.status_code == 200:
+                        for j in jr.json() or []:
+                            if j.get("node_id") != nid:
+                                continue
+                            st_str = str(j.get("state") or "")
+                            if st_str == "running":
+                                running_n += 1
+                            elif st_str == "queued":
+                                queued_n += 1
+                            elif st_str == "done":
+                                done_n += 1
+                            elif st_str == "failed":
+                                failed_n += 1
+                            if st_str in ("running", "queued", "failed"):
+                                jobs_for_node.append({
+                                    "id": str(j.get("id") or ""),
+                                    "hash": str(j.get("hash") or "").lower(),
+                                    "node_id": nid,
+                                    "state": st_str,
+                                    "detail": str(j.get("detail") or ""),
+                                    "updated_at": int(j.get("updated_at") or 0),
+                                })
+                except Exception:
+                    pass
+            return (
+                {
+                    "id": nid,
+                    "role": "bt-worker",
+                    "healthy": spec["healthy"],
+                    "rtt_ms": spec["rtt_ms"],
+                    "free_disk_bytes": free_b,
+                    "free_disk_human": _fmt_bytes(free_b),
+                    "running_jobs": running_n,
+                    "queued_jobs": queued_n,
+                    "max_jobs": max_jobs,
+                    "done_jobs": done_n,
+                    "failed_jobs": failed_n,
+                },
+                jobs_for_node,
+            )
+
+        if worker_specs:
+            gathered = await asyncio.gather(*(_fetch_node_jobs(s) for s in worker_specs))
+            for node_info, njobs in gathered:
+                nodes_out.append(node_info)
+                archive_jobs.extend(njobs)
+
+    nodes_out.append({
+        "id": "gdrive",
+        "role": "l3-cloud",
+        "healthy": l3_healthy,
+        "rtt_ms": l3_rtt_ms,
+        "free_disk_bytes": l3_avail,
+        "free_disk_human": _fmt_bytes(l3_avail),
+        "total_disk_bytes": l3_total,
+        "total_disk_human": _fmt_bytes(l3_total),
+    })
+
+    # Sort archive jobs: running first, then queued, then recent failed (cap at 30)
+    state_rank = {"running": 0, "queued": 1, "failed": 2}
+    archive_jobs.sort(key=lambda j: (state_rank.get(j["state"], 9), -j["updated_at"]))
+    archive_jobs = archive_jobs[:30]
+
     l3_hashes = sorted(await _ensure_l3_confirmed_populated())
+    try:
+        from core.db.write_queue import db_read
+
+        total_liked = len(await db_read(_fetch_liked_hashes_sync))
+    except Exception:
+        total_liked = len(l3_hashes)
+
+    running_total = sum(1 for j in archive_jobs if j["state"] == "running")
+    queued_total = sum(1 for j in archive_jobs if j["state"] == "queued")
+    failed_total = sum(1 for j in archive_jobs if j["state"] == "failed")
+    pending_total = max(0, total_liked - len(l3_hashes) - running_total - queued_total)
+
     l3_used = max(0, l3_total - l3_avail)
     l2_used = max(0, l2_total - l2_free)
 
@@ -921,6 +1050,7 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
             "max_human": _fmt_bytes(l1_max),
             "active": l1_active,
             "total": l1_total,
+            "download_rate_bps": l1_down_bps,
             "hashes": l1_hashes,
         },
         "l2": {
@@ -941,6 +1071,16 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
             "total_human": _fmt_bytes(l3_total),
             "archived_count": len(l3_hashes),
             "hashes": l3_hashes,
+        },
+        "nodes": nodes_out,
+        "archive": {
+            "total_liked": total_liked,
+            "archived": len(l3_hashes),
+            "running": running_total,
+            "queued": queued_total,
+            "pending": pending_total,
+            "failed": failed_total,
+            "jobs": archive_jobs,
         },
     }
     _tiers_cache = (now, result)
