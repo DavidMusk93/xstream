@@ -24,6 +24,7 @@ _archived_submitted: set[str] = set()
 _l3_confirmed: set[str] = set()
 _submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
 _retry_counts: dict[str, int] = {}  # hash -> failed attempts count
+_retry_not_before: dict[str, float] = {}  # hash -> monotonic timestamp for exponential cooldown
 _tiers_cache: tuple[float, dict[str, Any]] | None = None
 _TIERS_CACHE_TTL = 10.0
 
@@ -207,6 +208,7 @@ _L3_JOB_DISK_BYTES = 15 * 1024 * 1024 * 1024  # 15 GiB per concurrent bt_archive
 _L3_MAX_PEER_ACTIVE_JOBS = 2
 _L3_MAX_DISPATCH_PER_SWEEP = 3
 _L3_MAX_RETRIES = 3
+_L3_COOLDOWN_SECS = (0.0, 300.0, 900.0, 3600.0, 14400.0)  # 0s, 5m, 15m, 1h, 4h cap
 
 
 async def _idle_archive_slots(omesh: str) -> tuple[int, dict[str, str]]:
@@ -293,13 +295,17 @@ async def _check_failed_submitted_job(
     if resp.status_code == 404 or state == "failed":
         retries = _retry_counts.get(h, 0) + 1
         _retry_counts[h] = retries
+        # First retry is immediate (e.g. switch node); subsequent retries use exponential
+        # cooldown (5m -> 15m -> 1h -> 4h) so titles are never permanently abandoned.
+        cooldown = _L3_COOLDOWN_SECS[min(retries - 1, len(_L3_COOLDOWN_SECS) - 1)]
+        _retry_not_before[h] = time.monotonic() + cooldown
         _submitted_jobs.pop(h, None)
         _archived_submitted.discard(h)
         log.warning(
             f"Idle L3 sweeper detected failed/lost job {job_id} for {h[:12]}... "
-            f"(attempt {retries}/{_L3_MAX_RETRIES})"
+            f"(attempt {retries}, next retry in {int(cooldown)}s)"
         )
-        return retries <= _L3_MAX_RETRIES
+        return cooldown == 0.0
     return False
 
 
@@ -362,7 +368,7 @@ async def run_liked_l3_sweep_once(
         if (
             remaining_slots > 0
             and h not in _archived_submitted
-            and _retry_counts.get(h, 0) < _L3_MAX_RETRIES
+            and time.monotonic() >= _retry_not_before.get(h, 0.0)
         ):
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
             if await submit_bt_archive_job(h, raw_magnet):
