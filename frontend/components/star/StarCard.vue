@@ -393,6 +393,7 @@
         <div
           v-for="{ title, idx } in windowedTitles"
           :key="title.code"
+          data-thumb-card
           role="button"
           tabindex="0"
           class="group/thumb shrink-0 w-[148px] sm:w-[188px] lg:w-[212px] text-left snap-center cursor-pointer active:scale-[0.96] active:duration-100 [transition-timing-function:var(--ease-sensual)] sm:transition-transform sm:duration-300"
@@ -994,7 +995,8 @@ function thumbIndexAtScroll(left: number): number {
   // At the end of the rail, the last item is selected
   if (maxScroll > 0 && left >= maxScroll - 20) return total.value - 1
 
-  const center = left + (rowViewWidth.value - thumbItemWidth.value) / 2
+  const padLeft = parseFloat(getComputedStyle(row).paddingLeft) || 0
+  const center = left + (rowViewWidth.value - thumbItemWidth.value) / 2 - padLeft
   const idx = Math.round(center / thumbStride.value)
   return Math.min(total.value - 1, Math.max(0, idx))
 }
@@ -1004,9 +1006,10 @@ function revealThumb(idx: number, behavior: ScrollBehavior = 'smooth') {
   ensureThumbIndexInWindow(idx)
   const row = rowRef.value
   if (!row || !thumbStride.value) return
-  const left = idx * thumbStride.value - (row.clientWidth - thumbItemWidth.value) / 2
+  const padLeft = parseFloat(getComputedStyle(row).paddingLeft) || 0
+  const left = padLeft + idx * thumbStride.value - (row.clientWidth - thumbItemWidth.value) / 2
   thumbUserInteracting = false
-  programmaticThumbUntil = Date.now() + 600
+  programmaticThumbUntil = Date.now() + 700
   row.scrollTo({ left: Math.max(0, left), behavior })
 }
 
@@ -1217,17 +1220,17 @@ let rowScrollRaf = 0
 let thumbScrollIdleTimer: ReturnType<typeof setTimeout> | null = null
 function onRowScroll() {
   thumbScrolling.value = true
-  if (rowScrollRaf) return
-  rowScrollRaf = requestAnimationFrame(() => {
-    rowScrollRaf = 0
-    expandThumbWindowFromScroll()
-  })
   if (thumbScrollIdleTimer) clearTimeout(thumbScrollIdleTimer)
   thumbScrollIdleTimer = setTimeout(() => {
     thumbScrolling.value = false
     trimThumbWindowToViewport()
     syncHeroFromThumbScroll()
   }, THUMB_IDLE_MS)
+  if (rowScrollRaf) return
+  rowScrollRaf = requestAnimationFrame(() => {
+    rowScrollRaf = 0
+    expandThumbWindowFromScroll()
+  })
 }
 
 let rowResizeObserver: ResizeObserver | null = null
@@ -1237,9 +1240,9 @@ function measureRow() {
   const row = rowRef.value
   if (!row) return
   rowViewWidth.value = row.clientWidth
-  const firstBtn = row.querySelector('button')
-  if (firstBtn) {
-    thumbItemWidth.value = (firstBtn as HTMLElement).offsetWidth
+  const firstCard = row.querySelector<HTMLElement>('[data-thumb-card]')
+  if (firstCard) {
+    thumbItemWidth.value = firstCard.offsetWidth
     thumbGap.value = parseFloat(getComputedStyle(row).columnGap) || 0
   }
   initThumbWindow()
