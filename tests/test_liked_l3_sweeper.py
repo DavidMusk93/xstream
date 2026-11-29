@@ -22,16 +22,20 @@ class _FakeAsyncClient:
         nodes_payload: dict[str, Any],
         check_sources: dict[str, str],
         local_l1_hashes: set[str] | None = None,
+        local_jobs: list[dict[str, Any]] | None = None,
     ) -> None:
         self._nodes_payload = nodes_payload
         self._check_sources = check_sources
         self._local_l1_hashes = set(local_l1_hashes or ())
+        self._local_jobs = list(local_jobs or [])
         self.posted: list[dict[str, Any]] = []
         self.deleted: list[str] = []
 
     async def get(self, url: str, **_kwargs: Any) -> _FakeResponse:
         if url.endswith("/mesh/nodes"):
             return _FakeResponse(200, self._nodes_payload)
+        if url.endswith("/mesh/jobs"):
+            return _FakeResponse(200, self._local_jobs)  # type: ignore[arg-type]
         if "/api/check/" in url:
             h = url.rsplit("/", 1)[-1]
             src = self._check_sources.get(h, "none")
@@ -77,6 +81,10 @@ async def test_liked_l3_sweeper_skips_archived_and_dispatches_one(monkeypatch: p
             "cccc" * 10: "none",
         },
         local_l1_hashes={"aaaa" * 10},
+        local_jobs=[
+            {"node_id": "cc", "state": "running"},
+            {"node_id": "cc", "state": "running"},
+        ],
     )
     monkeypatch.setattr(bt_client, "_get_client", lambda: fake)
 
@@ -98,6 +106,7 @@ async def test_liked_l3_sweeper_skips_archived_and_dispatches_one(monkeypatch: p
 @pytest.mark.asyncio
 async def test_liked_l3_sweeper_waits_when_peers_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XSTREAM_OMESH_URL", "http://127.0.0.1:8767")
+    monkeypatch.delenv("XSTREAM_BT_URL", raising=False)
     monkeypatch.setattr(bt_client, "_archived_submitted", set())
     monkeypatch.setattr(bt_client, "_l3_confirmed", set())
     monkeypatch.setattr(bt_client, "_watchers", {})

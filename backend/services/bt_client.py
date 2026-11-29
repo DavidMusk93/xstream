@@ -191,34 +191,59 @@ def start_progress_broadcaster() -> None:
 
 _L3_MIN_FREE_BYTES = 10 * 1024 * 1024 * 1024  # 10 GiB
 _L3_MAX_PEER_ACTIVE_JOBS = 2
+_L3_MAX_DISPATCH_PER_SWEEP = 3
 
 
-async def _has_idle_archive_worker(omesh: str) -> bool:
-    """Return True when no foreground stream is active and at least one BT worker peer is idle."""
+async def _idle_archive_slots(omesh: str) -> int:
+    """Return number of idle bt_archive slots across local cc and healthy BT peers (0 if streaming)."""
     if _watchers:
-        return False
+        return 0
+    client = _get_client()
+    headers = _omesh_headers()
+    slots = 0
+
     try:
-        resp = await _get_client().get(
-            f"{omesh}/mesh/nodes",
-            headers=_omesh_headers(),
-            timeout=5.0,
-        )
+        resp = await client.get(f"{omesh}/mesh/nodes", headers=headers, timeout=5.0)
         if resp.status_code != 200:
-            return False
-        peers = resp.json().get("peers") or []
+            return 0
+        payload = resp.json()
+        node_id = str(payload.get("node_id") or "")
+        peers = payload.get("peers") or []
     except Exception as exc:
         log.debug(f"Idle L3 sweeper /mesh/nodes check failed: {exc}")
-        return False
+        return 0
 
     for peer in peers:
         if (
             peer.get("healthy")
             and peer.get("bt_enabled")
-            and int(peer.get("active_jobs") or 0) < _L3_MAX_PEER_ACTIVE_JOBS
             and int(peer.get("free_disk_bytes") or 0) >= _L3_MIN_FREE_BYTES
         ):
-            return True
-    return False
+            active = int(peer.get("active_jobs") or 0)
+            if active < _L3_MAX_PEER_ACTIVE_JOBS:
+                slots += _L3_MAX_PEER_ACTIVE_JOBS - active
+
+    # Local cc node can also run bt_archive when xstream_bt is enabled and disk has headroom.
+    if is_enabled():
+        try:
+            st = os.statvfs("/")
+            local_free = st.f_bavail * st.f_frsize
+            if local_free >= _L3_MIN_FREE_BYTES:
+                jobs_resp = await client.get(f"{omesh}/mesh/jobs", headers=headers, timeout=5.0)
+                if jobs_resp.status_code == 200:
+                    jobs = jobs_resp.json() or []
+                    local_active = sum(
+                        1
+                        for j in jobs
+                        if (not node_id or j.get("node_id") == node_id)
+                        and j.get("state") in ("queued", "running")
+                    )
+                    if local_active < _L3_MAX_PEER_ACTIVE_JOBS:
+                        slots += _L3_MAX_PEER_ACTIVE_JOBS - local_active
+        except Exception as exc:
+            log.debug(f"Idle L3 sweeper local /mesh/jobs check failed: {exc}")
+
+    return min(slots, _L3_MAX_DISPATCH_PER_SWEEP)
 
 
 async def reclaim_l1_if_archived(hash_str: str) -> bool:
@@ -245,18 +270,18 @@ async def reclaim_l1_if_archived(hash_str: str) -> bool:
 async def run_liked_l3_sweep_once(
     fetch_liked_fn: Callable[[], list[tuple[str | None, str | None]]],
 ) -> str | None:
-    """Reclaim L1 caches for L3-archived liked titles and dispatch at most one new bt_archive when idle."""
+    """Reclaim L1 caches for L3-archived liked titles and dispatch up to available idle slots."""
     omesh = get_omesh_url()
     if not omesh:
         return None
-    can_dispatch = await _has_idle_archive_worker(omesh)
+    remaining_slots = await _idle_archive_slots(omesh)
 
     from core.db.write_queue import db_read
 
     rows = await db_read(fetch_liked_fn)
     client = _get_client()
     headers = _omesh_headers()
-    dispatched: str | None = None
+    first_dispatched: str | None = None
 
     for magnet, hash_str in rows:
         h = (hash_str or "").strip().lower()
@@ -273,19 +298,21 @@ async def run_liked_l3_sweep_once(
             log.debug(f"Idle L3 sweeper check failed for {h[:12]}: {exc}")
             continue
 
-        if can_dispatch and dispatched is None and h not in _archived_submitted:
+        if remaining_slots > 0 and h not in _archived_submitted:
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
             if await submit_bt_archive_job(h, raw_magnet):
                 log.info(f"Idle L3 sweeper queued liked title {h[:12]}... for bt_archive")
-                dispatched = h
-    return dispatched
+                if first_dispatched is None:
+                    first_dispatched = h
+                remaining_slots -= 1
+    return first_dispatched
 
 
 def start_liked_l3_sweeper(
     fetch_liked_fn: Callable[[], list[tuple[str | None, str | None]]],
     *,
-    initial_delay: float = 60.0,
-    interval: float = 600.0,
+    initial_delay: float = 30.0,
+    interval: float = 120.0,
 ) -> None:
     """Start periodic idle background archival of user-liked titles to ostore L3."""
     global _l3_sweeper_task
