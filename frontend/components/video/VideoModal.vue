@@ -101,7 +101,7 @@
           <PlayerProgressBar
             :duration="duration"
             :current-time="currentTime"
-            :segments="status?.piece_segments ?? []"
+            :segments="streamSource === 'ostore' ? [] : (status?.piece_segments ?? [])"
             :buffered="bufferedRanges"
             @seek="onSeek"
             @scrubbing="onScrubbing"
@@ -315,7 +315,7 @@ async function toggleModalLike() {
 
 const videoRef = ref<HTMLVideoElement>()
 const containerRef = ref<HTMLDivElement>()
-const { status, loading, error, canplayFired, startPolling, stopPolling, waitForHeadReady, cancelWaitForHeadReady, reportSeek, reportProgress, reportPause, reportResume, formatSpeed } = useVideoPlayer()
+const { status, streamSource, loading, error, canplayFired, startPolling, stopPolling, waitForHeadReady, cancelWaitForHeadReady, reportSeek, reportProgress, reportPause, reportResume, formatSpeed } = useVideoPlayer()
 
 const machine = ref<PlayerMachineState>(createInitialPlayerState())
 const isPlaying = computed(() => selectIsPlaying(machine.value))
@@ -681,16 +681,19 @@ const statusText = computed(() => {
 })
 
 const liveCacheBadge = computed<{ dot: string; text: string; compact: string } | null>(() => {
+  if (streamSource.value === 'ostore') {
+    return { dot: 'bg-sky-400', text: 'L3 Cloud · Ready', compact: 'L3' }
+  }
   const s = status.value
   if (!s || !s.video_size) return null
   if (s.state === 'finished' || s.progress >= 99.9) {
-    return { dot: 'bg-emerald-400', text: 'Cached 100%', compact: '100%' }
+    return { dot: 'bg-emerald-400', text: 'L1 Cached 100%', compact: 'L1 100%' }
   }
   const pct = `${s.progress.toFixed(1)}%`
-  const parts = [`Cached ${pct}`]
+  const parts = [`L1 · ${pct}`]
   if (s.download_rate > 0) parts.push(formatSpeed(s.download_rate))
   if (s.peers > 0) parts.push(`${s.peers}P`)
-  const compactParts = [`${Math.floor(s.progress)}%`]
+  const compactParts = [`L1 ${Math.floor(s.progress)}%`]
   if (s.download_rate > 0) compactParts.push(formatSpeed(s.download_rate).replace(' /s', ''))
   const dot = s.download_rate > 0
     ? 'bg-amber-400 animate-pulse'
@@ -702,10 +705,13 @@ const liveCacheBadge = computed<{ dot: string; text: string; compact: string } |
 
 const bufferingText = computed(() => {
   if (retryingMsg.value) return retryingMsg.value
-  const s = status.value
   const prefix = seekingTarget.value !== null
     ? `Seeking ${formatTime(seekingTarget.value)}`
     : 'Buffering'
+  if (streamSource.value === 'ostore') {
+    return `${prefix} · L3 Cloud`
+  }
+  const s = status.value
   if (!s) return `${prefix}...`
   const parts = [prefix]
   if (s.download_rate > 0) {
@@ -784,6 +790,9 @@ async function openPlayback(hash: string) {
   const openStart = Date.now()
   const ready = await waitForHeadReady(hash)
   if (!isOpen.value || props.hash !== hash) return
+  if (streamSource.value === 'ostore') {
+    stopPolling()
+  }
   if (!ready) {
     const msg = error.value || 'Load failed'
     dispatchPlayer({ type: 'HEAD_TIMEOUT', message: msg })

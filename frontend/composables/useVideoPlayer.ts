@@ -15,6 +15,7 @@ import { logInfo, logError } from './useLogger'
 export function useVideoPlayer() {
   const config = useRuntimeConfig()
   const status = ref<TorrentStatus | null>(null)
+  const streamSource = ref<'ostore' | 'bt' | ''>('')
   const loading = ref(false)
   const error = ref('')
   const canplayFired = ref(false)
@@ -37,7 +38,12 @@ export function useVideoPlayer() {
         headers: traceHeaders(),
       }) as any
       const ok = res.head_ready === true
-      logInfo('player', `checkHeadReady ${hash.slice(0, 12)} -> ${ok} (${(performance.now() - t0).toFixed(0)}ms)`)
+      if (res.source === 'ostore') {
+        streamSource.value = 'ostore'
+      } else if (ok) {
+        streamSource.value = 'bt'
+      }
+      logInfo('player', `checkHeadReady ${hash.slice(0, 12)} -> ${ok} source=${res.source ?? 'bt'} (${(performance.now() - t0).toFixed(0)}ms)`)
       return ok
     } catch (e: any) {
       logError('player', `checkHeadReady ${hash.slice(0, 12)} failed: ${e.message || e}`)
@@ -140,11 +146,23 @@ export function useVideoPlayer() {
     cancelWaitForHeadReady()
     loading.value = true
     error.value = ''
+    streamSource.value = ''
     const start = Date.now()
     let cancelled = false
     const onCancel = () => { cancelled = true }
     cancelActiveWait = onCancel
     logInfo('player', `waitForHeadReady ${hash.slice(0, 12)} start`)
+
+    // Fast path: if already archived in L3 (ostore) or already head-ready in L1,
+    // skip POST /torrent/add + /torrent/resume so we never spawn a 0% BT entry for L3 playback.
+    if (await checkHeadReady(hash)) {
+      if (cancelled) return false
+      if (cancelActiveWait === onCancel) cancelActiveWait = null
+      loading.value = false
+      logInfo('player', `waitForHeadReady ${hash.slice(0, 12)} instant ready (source=${streamSource.value})`)
+      return true
+    }
+    if (cancelled) return false
 
     // Ensure torrent is added once before waiting.
     // add_torrent is idempotent; if already added it returns immediately.
@@ -249,7 +267,7 @@ export function useVideoPlayer() {
   }
 
   async function reportProgress(hash: string, time: number, duration: number) {
-    if (!hash || !duration || duration === Infinity) return
+    if (!hash || !duration || duration === Infinity || streamSource.value === 'ostore') return
     try {
       logInfo('player', `reportProgress ${hash.slice(0, 12)} time=${time.toFixed(1)}s/${duration.toFixed(1)}s`)
       await $fetch('/torrent/progress', {
@@ -264,7 +282,7 @@ export function useVideoPlayer() {
   }
 
   async function reportPause(hash: string) {
-    if (!hash) return
+    if (!hash || streamSource.value === 'ostore') return
     try {
       logInfo('player', `reportPause ${hash.slice(0, 12)}`)
       await $fetch('/torrent/pause', {
@@ -282,7 +300,7 @@ export function useVideoPlayer() {
   let lastResumeAt = 0
 
   async function reportResume(hash: string, time: number, duration: number) {
-    if (!hash || !duration || duration === Infinity) return
+    if (!hash || !duration || duration === Infinity || streamSource.value === 'ostore') return
     const now = Date.now()
     if (hash === lastResumeHash && now - lastResumeAt < 1000) return
     lastResumeHash = hash
@@ -308,6 +326,7 @@ export function useVideoPlayer() {
 
   return {
     status,
+    streamSource,
     loading,
     error,
     canplayFired,
