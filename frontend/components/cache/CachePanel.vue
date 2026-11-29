@@ -13,24 +13,28 @@
         <polyline points="7 10 12 15 17 10" />
         <path d="M5 21h14" />
       </svg>
-      <span v-if="activeCount > 0" class="absolute top-2 right-2 w-2 h-2 rounded-full bg-success ring-2 ring-white" />
+      <span
+        v-if="activeCount > 0 || archiveRunningCount > 0"
+        class="absolute top-2 right-2 w-2 h-2 rounded-full ring-2 ring-white"
+        :class="activeCount > 0 ? 'bg-success' : 'bg-sky-500 animate-pulse'"
+      />
     </button>
 
     <Transition name="pop">
       <div
         v-if="isOpen"
-        class="popover fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[calc(env(safe-area-inset-top)+60px)] sm:top-full sm:mt-2 sm:w-[420px] max-h-[calc(100dvh-84px)] origin-top-right overflow-hidden flex flex-col z-50"
+        class="popover fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-[calc(env(safe-area-inset-top)+60px)] sm:top-full sm:mt-2 sm:w-[460px] max-h-[calc(100dvh-84px)] origin-top-right overflow-hidden flex flex-col z-50"
       >
-        <!-- Header: L1 / L2 / L3 storage breakdown -->
-        <div class="px-5 pt-5 pb-3.5 space-y-3">
+        <!-- Header: L1 / L2 / L3 storage + cluster node metrics -->
+        <div class="px-5 pt-4 pb-3 space-y-3">
           <div>
             <div class="flex items-baseline justify-between gap-3">
-              <h3 class="text-[16px] font-semibold text-foreground">L1 Hot Cache</h3>
+              <h3 class="text-[15px] font-semibold text-foreground">L1 Hot Cache</h3>
               <span class="text-[12px] text-foreground-muted tabular-nums">
                 {{ metrics?.used_human ?? '0 B' }} / {{ metrics?.max_human ?? '0 B' }}
               </span>
             </div>
-            <div class="mt-2 h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
+            <div class="mt-1.5 h-1.5 bg-black/[0.06] rounded-full overflow-hidden">
               <div
                 class="h-full rounded-full transition-[width] duration-700 ease-spring"
                 :class="usedPct > 90 ? 'bg-danger' : usedPct > 70 ? 'bg-warning' : 'bg-foreground/70'"
@@ -38,8 +42,13 @@
               />
             </div>
             <div class="mt-1.5 flex items-center justify-between text-[11px] text-foreground-muted tabular-nums">
-              <span>{{ items.length }} items · {{ activeCount }} active</span>
-              <span v-if="tiers?.l2?.available_human">Disk {{ tiers.l2.available_human }} free</span>
+              <span>
+                {{ items.length }} items · {{ activeCount }} active
+                <template v-if="(tiers?.l1?.download_rate_bps ?? 0) > 0">
+                  · <strong class="text-foreground">↓ {{ formatSpeed(tiers!.l1.download_rate_bps!) }}</strong>
+                </template>
+              </span>
+              <span v-if="tiers?.l2?.available_human">cc {{ tiers.l2.available_human }} free</span>
             </div>
           </div>
 
@@ -48,6 +57,9 @@
               <div class="flex items-center gap-1.5">
                 <span class="w-1.5 h-1.5 rounded-full" :class="tiers.l3.healthy ? 'bg-sky-500' : 'bg-danger'" />
                 <span class="text-[13px] font-semibold text-foreground">L3 Cloud Archive</span>
+                <span v-if="tiers.archive" class="text-[11px] text-foreground-muted tabular-nums">
+                  {{ tiers.archive.archived }}/{{ tiers.archive.total_liked }} liked
+                </span>
               </div>
               <span class="text-[12px] text-foreground-muted tabular-nums">
                 {{ tiers.l3.available_human }} free / {{ tiers.l3.total_human }}
@@ -60,8 +72,40 @@
               />
             </div>
             <div class="mt-1.5 flex items-center justify-between text-[11px] text-foreground-muted tabular-nums">
-              <span>{{ tiers.l3.archived_count }} archived · instant cloud stream</span>
+              <span v-if="tiers.archive">
+                {{ tiers.archive.running }} running · {{ tiers.archive.queued + tiers.archive.pending }} pending
+                <template v-if="tiers.archive.failed > 0"> · <span class="text-danger">{{ tiers.archive.failed }} failed</span></template>
+              </span>
+              <span v-else>{{ tiers.l3.archived_count }} archived</span>
               <span v-if="refreshing" class="spinner w-3 h-3 text-foreground-muted/60" />
+            </div>
+          </div>
+
+          <!-- Per-node cluster load & disk metrics grid -->
+          <div v-if="tiers?.nodes?.length" class="pt-2.5 border-t border-black/[0.05] grid grid-cols-2 gap-1.5">
+            <div
+              v-for="node in tiers.nodes"
+              :key="node.id"
+              class="rounded-xl bg-black/[0.03] px-2.5 py-1.5 text-[11px] tabular-nums"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="flex items-center gap-1.5 font-semibold text-foreground">
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="node.healthy ? (node.role === 'l3-cloud' ? 'bg-sky-500' : 'bg-emerald-500') : 'bg-danger'" />
+                  {{ node.id }}
+                </span>
+                <span class="text-foreground-muted">
+                  {{ node.rtt_ms != null ? `${node.rtt_ms}ms` : '—' }}
+                </span>
+              </div>
+              <div class="mt-0.5 flex items-center justify-between text-foreground-muted">
+                <span>{{ node.free_disk_human }} free</span>
+                <span v-if="node.role === 'bt-worker'">
+                  {{ node.running_jobs ?? 0 }}/{{ node.max_jobs ?? 1 }}
+                  <template v-if="(node.queued_jobs ?? 0) > 0">+{{ node.queued_jobs }}q</template>
+                  · ✓{{ node.done_jobs ?? 0 }}
+                </span>
+                <span v-else>{{ tiers.l3.archived_count }} files</span>
+              </div>
             </div>
           </div>
 
@@ -69,11 +113,20 @@
           <div class="flex items-center gap-1 pt-0.5">
             <button
               type="button"
+              class="h-7 px-2.5 rounded-full text-[12px] font-medium transition inline-flex items-center gap-1"
+              :class="activeTab === 'queue' ? 'bg-amber-500 text-white' : 'text-foreground-muted hover:bg-black/[0.05]'"
+              @click="activeTab = 'queue'"
+            >
+              <span v-if="archiveRunningCount > 0" class="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+              Queue ({{ archiveQueueItems.length }})
+            </button>
+            <button
+              type="button"
               class="h-7 px-2.5 rounded-full text-[12px] font-medium transition"
               :class="activeTab === 'l1' ? 'bg-foreground text-white' : 'text-foreground-muted hover:bg-black/[0.05]'"
               @click="activeTab = 'l1'"
             >
-              L1 Active ({{ enrichedItems.length }})
+              L1 ({{ enrichedItems.length }})
             </button>
             <button
               type="button"
@@ -81,14 +134,45 @@
               :class="activeTab === 'l3' ? 'bg-sky-600 text-white' : 'text-foreground-muted hover:bg-black/[0.05]'"
               @click="activeTab = 'l3'"
             >
-              L3 Cloud ({{ l3ArchivedItems.length }})
+              L3 ({{ l3ArchivedItems.length }})
             </button>
           </div>
         </div>
 
         <!-- List -->
         <div class="flex-1 overflow-y-auto min-h-0 px-2 pb-2 border-t border-black/[0.05]">
-          <template v-if="activeTab === 'l3'">
+          <template v-if="activeTab === 'queue'">
+            <div v-if="archiveQueueItems.length === 0" class="py-12 text-center">
+              <p class="text-[15px] font-medium text-foreground">Archive queue is clear</p>
+              <p class="mt-1 text-[13px] text-foreground-muted">
+                <template v-if="(tiers?.archive?.pending ?? 0) > 0">
+                  {{ tiers!.archive!.pending }} liked title(s) waiting for next idle sweep.
+                </template>
+                <template v-else>All liked titles are synced to L3 Cloud.</template>
+              </p>
+            </div>
+            <div
+              v-for="job in archiveQueueItems"
+              v-else
+              :key="job.id"
+              class="list-row px-3 py-2.5 mt-1 rounded-2xl"
+            >
+              <div class="flex items-center gap-2">
+                <p class="text-[14px] font-semibold text-foreground truncate min-w-0">{{ job.code }}</p>
+                <span class="chip bg-black/[0.06] text-foreground shrink-0">{{ job.node_id }}</span>
+                <span
+                  class="ml-auto shrink-0 flex items-center gap-1.5 text-[11px] font-medium tabular-nums"
+                  :class="job.state === 'failed' ? 'text-danger' : job.state === 'running' ? 'text-amber-600' : 'text-foreground-muted'"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-current" :class="{ 'animate-pulse': job.state === 'running' }" />
+                  {{ job.state }}
+                </span>
+              </div>
+              <p class="mt-1 text-[11px] text-foreground-muted truncate">{{ job.detail }}</p>
+            </div>
+          </template>
+
+          <template v-else-if="activeTab === 'l3'">
             <div v-if="l3ArchivedItems.length === 0" class="py-12 text-center">
               <p class="text-[15px] font-medium text-foreground">No L3 archives yet</p>
               <p class="mt-1 text-[13px] text-foreground-muted">Liked titles are archived to Google Drive automatically.</p>
@@ -226,7 +310,7 @@ const refreshing = ref(false)
 let unsubs: (() => void)[] = []
 let refreshDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
-const activeTab = ref<'l1' | 'l3'>('l1')
+const activeTab = ref<'queue' | 'l1' | 'l3'>('queue')
 const { getCacheItems, getCacheMetrics, deleteCache, pauseTorrent, resumeTorrent } = useApi()
 const { tiers, refreshTiers } = useCacheTiers()
 
@@ -271,6 +355,21 @@ const l3UsedPct = computed(() => {
   const used = tiers.value?.l3?.used_bytes || 0
   const total = tiers.value?.l3?.total_bytes || 0
   return total > 0 ? (used / total) * 100 : 0
+})
+
+const archiveRunningCount = computed(() => tiers.value?.archive?.running ?? 0)
+
+const archiveQueueItems = computed(() => {
+  const jobs = tiers.value?.archive?.jobs || []
+  return jobs.map(j => {
+    const h = (j.hash || '').toLowerCase()
+    const info = h ? hashToInfo.value[h] : undefined
+    return {
+      ...j,
+      code: info?.code || (h ? h.slice(0, 12) : j.id),
+      starName: info?.starName || '',
+    }
+  })
 })
 
 const enrichedItems = computed(() => {

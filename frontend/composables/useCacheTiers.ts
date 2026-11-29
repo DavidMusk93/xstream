@@ -5,6 +5,7 @@ export interface CacheTierL1 {
   max_human: string
   active: number
   total: number
+  download_rate_bps?: number
   hashes: string[]
 }
 
@@ -29,10 +30,47 @@ export interface CacheTierL3 {
   hashes: string[]
 }
 
+export interface ClusterNodeMetric {
+  id: string
+  role: 'bt-worker' | 'l3-cloud' | string
+  healthy: boolean
+  rtt_ms?: number | null
+  free_disk_bytes: number
+  free_disk_human: string
+  total_disk_bytes?: number
+  total_disk_human?: string
+  running_jobs?: number
+  queued_jobs?: number
+  max_jobs?: number
+  done_jobs?: number
+  failed_jobs?: number
+}
+
+export interface ArchiveJobItem {
+  id: string
+  hash: string
+  node_id: string
+  state: 'running' | 'queued' | 'failed' | string
+  detail: string
+  updated_at: number
+}
+
+export interface ArchiveQueueSummary {
+  total_liked: number
+  archived: number
+  running: number
+  queued: number
+  pending: number
+  failed: number
+  jobs: ArchiveJobItem[]
+}
+
 export interface CacheTiersResponse {
   l1: CacheTierL1
   l2: CacheTierL2
   l3: CacheTierL3
+  nodes?: ClusterNodeMetric[]
+  archive?: ArchiveQueueSummary
 }
 
 const BTIH_RE = /xt=urn:btih:([a-f0-9]{40})/i
@@ -55,7 +93,7 @@ export function useCacheTiers() {
   async function refreshTiers(force = false): Promise<void> {
     if (!import.meta.client) return
     const now = Date.now()
-    if (!force && tiers.value && now - fetchedAt < 30_000) return
+    if (!force && tiers.value && now - fetchedAt < 10_000) return
     if (inflight) return inflight
     inflight = (async () => {
       try {
