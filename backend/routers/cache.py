@@ -88,3 +88,9 @@ async def get_metrics(engine: Any = Depends(get_engine)):
         max_bytes=engine.max_size_bytes,
         max_human=format_size(engine.max_size_bytes),
     )
+
+
+@router.get("/tiers")
+async def get_tiers(force: bool = False):
+    """Get L1 (BT hot cache), L2 (local ostore), and L3 (GDrive archive) storage summary & hashes."""
+    return await bt_client.get_cache_tiers(force=force)

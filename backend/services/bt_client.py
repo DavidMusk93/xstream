@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -22,6 +23,8 @@ _archived_submitted: set[str] = set()
 _l3_confirmed: set[str] = set()
 _submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
 _retry_counts: dict[str, int] = {}  # hash -> failed attempts count
+_tiers_cache: tuple[float, dict[str, Any]] | None = None
+_TIERS_CACHE_TTL = 30.0
 
 
 def get_base_url() -> str | None:
@@ -772,3 +775,155 @@ async def set_pin(hash_str: str, *, pinned: bool) -> None:
         await _get_client().request(method, f"{base}/api/cache/pin/{hash_str}", timeout=5.0)
     except Exception as exc:
         log.warning(f"xstream_bt pin sync failed for {hash_str[:12]}: {exc}")
+
+
+def _fmt_bytes(num: int) -> str:
+    n = float(max(0, num))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024.0 or unit == "TB":
+            return f"{n:.2f} {unit}" if unit in ("GB", "TB") else f"{n:.0f} {unit}"
+        n /= 1024.0
+    return f"{n:.2f} TB"
+
+
+def _fetch_liked_hashes_sync() -> list[str]:
+    from core.db.connection import _conn as _db_conn
+
+    conn = _db_conn()
+    try:
+        rows = conn.execute(
+            "SELECT magnet_hash FROM titles WHERE user_liked = 1 AND magnet_hash IS NOT NULL AND magnet_hash <> ''"
+        ).fetchall()
+        return [str(r[0]).strip().lower() for r in rows if r and r[0]]
+    finally:
+        conn.close()
+
+
+async def _ensure_l3_confirmed_populated() -> set[str]:
+    """Populate _l3_confirmed from omesh /api/check if empty (e.g. right after restart)."""
+    if _l3_confirmed:
+        return set(_l3_confirmed)
+    omesh = get_omesh_url()
+    if not omesh:
+        return set()
+    try:
+        from core.db.write_queue import db_read
+
+        liked_hashes = await db_read(_fetch_liked_hashes_sync)
+    except Exception:
+        return set()
+    if not liked_hashes:
+        return set()
+
+    client = _get_client()
+    headers = _omesh_headers()
+    sem = asyncio.Semaphore(8)
+
+    async def _probe(h: str) -> None:
+        async with sem:
+            try:
+                r = await client.get(f"{omesh}/api/check/{h}", headers=headers, timeout=3.0)
+                if r.status_code == 200 and r.json().get("source") == "ostore":
+                    _l3_confirmed.add(h)
+                    _archived_submitted.add(h)
+            except Exception:
+                pass
+
+    await asyncio.gather(*(_probe(h) for h in liked_hashes))
+    return set(_l3_confirmed)
+
+
+async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
+    """Aggregate L1 (xstream_bt + mesh peers), L2 (local ostore), and L3 (GDrive) capacity & hashes."""
+    global _tiers_cache
+    now = time.monotonic()
+    if not force and _tiers_cache is not None and (now - _tiers_cache[0]) < _TIERS_CACHE_TTL:
+        return _tiers_cache[1]
+
+    client = _get_client()
+
+    # 1. L1 local xstream_bt metrics + hashes
+    l1_used = 0
+    l1_max = 0
+    l1_active = 0
+    l1_total = 0
+    l1_hashes: list[str] = []
+    if is_enabled():
+        try:
+            m = await cache_metrics()
+            l1_used = int(m.get("used_bytes") or 0)
+            l1_max = int(m.get("max_bytes") or 0)
+            l1_total = int(m.get("total") or 0)
+        except Exception:
+            pass
+        try:
+            cl = await cache_list()
+            for it in cl.get("items") or []:
+                h = str(it.get("hash") or "").strip().lower()
+                if h and int(it.get("local_size") or 0) > 0:
+                    l1_hashes.append(h)
+                if it.get("state") == "downloading":
+                    l1_active += 1
+        except Exception:
+            pass
+
+    # 2. L2 / L3 via ostore /api/cluster/nodes
+    ostore_url = os.environ.get("OSTORE_URL", "http://127.0.0.1:8781").strip().rstrip("/")
+    ostore_tok = os.environ.get("OSTORE_TOKEN", "").strip()
+    ostore_headers = {"Authorization": f"Bearer {ostore_tok}"} if ostore_tok else {}
+
+    l2_total = 0
+    l2_free = 0
+    l3_healthy = False
+    l3_total = 0
+    l3_avail = 0
+    try:
+        r = await client.get(f"{ostore_url}/api/cluster/nodes", headers=ostore_headers, timeout=4.0)
+        if r.status_code == 200:
+            for node in r.json().get("nodes") or []:
+                if node.get("is_local"):
+                    l2_total = int(node.get("disk_total_bytes") or 0)
+                    l2_free = int(node.get("disk_available_bytes") or 0)
+                elif node.get("node_type") == "gdrive" or node.get("id") == "gdrive":
+                    l3_healthy = bool(node.get("healthy"))
+                    l3_total = int(node.get("disk_total_bytes") or 0)
+                    l3_avail = int(node.get("disk_available_bytes") or 0)
+    except Exception as exc:
+        log.debug(f"ostore /api/cluster/nodes probe failed: {exc}")
+
+    l3_hashes = sorted(await _ensure_l3_confirmed_populated())
+    l3_used = max(0, l3_total - l3_avail)
+    l2_used = max(0, l2_total - l2_free)
+
+    result: dict[str, Any] = {
+        "l1": {
+            "used_bytes": l1_used,
+            "used_human": _fmt_bytes(l1_used),
+            "max_bytes": l1_max,
+            "max_human": _fmt_bytes(l1_max),
+            "active": l1_active,
+            "total": l1_total,
+            "hashes": l1_hashes,
+        },
+        "l2": {
+            "used_bytes": l2_used,
+            "used_human": _fmt_bytes(l2_used),
+            "available_bytes": l2_free,
+            "available_human": _fmt_bytes(l2_free),
+            "total_bytes": l2_total,
+            "total_human": _fmt_bytes(l2_total),
+        },
+        "l3": {
+            "healthy": l3_healthy,
+            "used_bytes": l3_used,
+            "used_human": _fmt_bytes(l3_used),
+            "available_bytes": l3_avail,
+            "available_human": _fmt_bytes(l3_avail),
+            "total_bytes": l3_total,
+            "total_human": _fmt_bytes(l3_total),
+            "archived_count": len(l3_hashes),
+            "hashes": l3_hashes,
+        },
+    }
+    _tiers_cache = (now, result)
+    return result
