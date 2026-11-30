@@ -426,7 +426,11 @@ impl BtEngine {
             if matches!(mode, StartMode::Active) {
                 self.mark_foreground(&hash);
                 self.unpause_if_paused(&existing).await;
-                self.ensure_head_prewarm(&hash, &existing).await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.ensure_head_prewarm(&hash, &existing),
+                )
+                .await;
             }
             let st = self.build_status(&hash, &existing);
             return Ok(AddOutcome {
@@ -1590,7 +1594,10 @@ async fn open_head_tail_prewarm_with(
     hash: &str,
     handle: &Arc<ManagedTorrent>,
 ) {
-    if is_video_finished(handle, &handle.stats()) {
+    let stats = handle.stats();
+    if matches!(stats.state, TorrentStatsState::Initializing { .. })
+        || is_video_finished(handle, &stats)
+    {
         return;
     }
     let Some(video) = pick_video_from_handle(handle) else {
