@@ -17,6 +17,7 @@ log = get_logger("bt-client")
 
 _client: httpx.AsyncClient | None = None
 _watchers: dict[str, asyncio.Task[None]] = {}
+_active_streams: int = 0
 _broadcaster_task: asyncio.Task[None] | None = None
 _l3_sweeper_task: asyncio.Task[None] | None = None
 _l3_sweep_wakeup: asyncio.Event | None = None
@@ -213,7 +214,7 @@ _L3_COOLDOWN_SECS = (0.0, 300.0, 900.0, 3600.0, 14400.0)  # 0s, 5m, 15m, 1h, 4h 
 
 async def _idle_archive_slots(omesh: str) -> tuple[int, dict[str, str]]:
     """Return (available_slots, node_id->base_url map) using disk- and load-aware capacity."""
-    if _watchers:
+    if _active_streams > 0:
         return 0, {}
     client = _get_client()
     headers = _omesh_headers()
@@ -694,6 +695,8 @@ async def stream_video(request: Request, hash_str: str) -> Response:
         return Response(content=body, status_code=upstream.status_code, headers=out_headers)
 
     async def _iter_chunks():
+        global _active_streams
+        _active_streams += 1
         it = upstream.aiter_bytes(chunk_size=65_536).__aiter__()
         disc = asyncio.create_task(_wait_disconnect(request))
         try:
@@ -718,6 +721,7 @@ async def stream_video(request: Request, hash_str: str) -> Response:
         except (asyncio.CancelledError, httpx.HTTPError):
             pass
         finally:
+            _active_streams = max(0, _active_streams - 1)
             if not disc.done():
                 disc.cancel()
             await upstream.aclose()

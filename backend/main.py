@@ -188,6 +188,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                         conn.close()
 
                 bt_client.start_liked_l3_sweeper(_fetch_liked_for_l3)
+                if bt_client.get_omesh_url():
+                    # When omesh L3 archival is enabled, let the load-aware L3 sweeper
+                    # manage liked downloads across cc/cc2/rn instead of prewarming on cc.
+                    return
                 from backend.routers.torrents import _resolve_magnet
                 from core.db.write_queue import db_read
 
