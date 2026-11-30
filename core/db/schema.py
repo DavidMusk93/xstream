@@ -106,6 +106,18 @@ def init_schema(conn=None):
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS archive_state (
+                magnet_hash TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'pending',
+                last_node TEXT,
+                last_job_id TEXT,
+                last_error TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                next_retry_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         _migrate_cover_b64_to_bytea(conn)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS social_posts (

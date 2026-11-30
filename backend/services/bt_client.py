@@ -25,7 +25,9 @@ _archived_submitted: set[str] = set()
 _l3_confirmed: set[str] = set()
 _submitted_jobs: dict[str, tuple[str, str]] = {}  # hash -> (job_id, node_id)
 _retry_counts: dict[str, int] = {}  # hash -> failed attempts count
-_retry_not_before: dict[str, float] = {}  # hash -> monotonic timestamp for exponential cooldown
+_retry_not_before: dict[str, float] = {}  # hash -> unix epoch timestamp for exponential cooldown
+_archive_state_loaded: bool = False
+_disk_alert_sent_at: dict[str, float] = {}  # node_id -> unix epoch of last low-disk Telegram alert
 _tiers_cache: tuple[float, dict[str, Any]] | None = None
 _TIERS_CACHE_TTL = 10.0
 
@@ -206,10 +208,84 @@ def start_progress_broadcaster() -> None:
 
 
 _L3_JOB_DISK_BYTES = 15 * 1024 * 1024 * 1024  # 15 GiB per concurrent bt_archive job
+_L3_LOW_DISK_ALERT_BYTES = 5 * 1024 * 1024 * 1024  # 5 GiB alert threshold
+_L3_DISK_ALERT_COOLDOWN_SECS = 6 * 3600.0
 _L3_MAX_PEER_ACTIVE_JOBS = 2
 _L3_MAX_DISPATCH_PER_SWEEP = 3
 _L3_MAX_RETRIES = 3
 _L3_COOLDOWN_SECS = (0.0, 300.0, 900.0, 3600.0, 14400.0)  # 0s, 5m, 15m, 1h, 4h cap
+
+
+async def _hydrate_archive_state_once() -> None:
+    """Hydrate in-memory L3 archive sets and retry backoffs from PostgreSQL once."""
+    global _archive_state_loaded
+    if _archive_state_loaded:
+        return
+    _archive_state_loaded = True
+    try:
+        from core.db.archive_state import load_archive_states
+        from core.db.write_queue import db_read
+
+        states = await db_read(load_archive_states)
+        for h, st in states.items():
+            if st["status"] == "archived":
+                _l3_confirmed.add(h)
+                _archived_submitted.add(h)
+            else:
+                if st["retry_count"] > 0:
+                    _retry_counts[h] = st["retry_count"]
+                if st["next_retry_at"] > 0:
+                    _retry_not_before[h] = st["next_retry_at"]
+    except Exception as exc:
+        log.debug(f"archive_state hydration skipped: {exc}")
+
+
+async def _persist_archive_state(
+    magnet_hash: str,
+    status: str,
+    *,
+    last_node: str | None = None,
+    last_job_id: str | None = None,
+    last_error: str | None = None,
+    retry_count: int = 0,
+    next_retry_at: float = 0.0,
+) -> None:
+    """Best-effort async persistence of L3 archive state via db_write."""
+    try:
+        from core.db.archive_state import upsert_archive_state
+        from core.db.write_queue import db_write
+
+        await db_write(
+            upsert_archive_state,
+            magnet_hash,
+            status,
+            last_node=last_node,
+            last_job_id=last_job_id,
+            last_error=last_error,
+            retry_count=retry_count,
+            next_retry_at=next_retry_at,
+        )
+    except Exception as exc:
+        log.debug(f"archive_state persist skipped for {magnet_hash[:12]}: {exc}")
+
+
+def _maybe_alert_low_disk(node_id: str, free_bytes: int) -> None:
+    """Emit a rate-limited Telegram alert when a healthy worker drops below 5 GiB free."""
+    if free_bytes >= _L3_LOW_DISK_ALERT_BYTES or not node_id:
+        return
+    now = time.time()
+    if now - _disk_alert_sent_at.get(node_id, 0.0) < _L3_DISK_ALERT_COOLDOWN_SECS:
+        return
+    _disk_alert_sent_at[node_id] = now
+    try:
+        from backend.services import notify
+
+        notify.enqueue(
+            f"[xstream] Low disk on {node_id}: {_fmt_bytes(free_bytes)} free (< 5 GiB)",
+            event="disk.low",
+        )
+    except Exception:
+        pass
 
 
 async def _idle_archive_slots(omesh: str) -> tuple[int, dict[str, str]]:
@@ -241,6 +317,7 @@ async def _idle_archive_slots(omesh: str) -> tuple[int, dict[str, str]]:
             node_urls[pid] = purl
         if peer.get("healthy") and peer.get("bt_enabled"):
             free_bytes = int(peer.get("free_disk_bytes") or 0)
+            _maybe_alert_low_disk(pid, free_bytes)
             max_for_disk = min(_L3_MAX_PEER_ACTIVE_JOBS, free_bytes // _L3_JOB_DISK_BYTES)
             active = int(peer.get("active_jobs") or 0)
             if active < max_for_disk:
@@ -288,24 +365,57 @@ async def _check_failed_submitted_job(
     except Exception:
         return False
     state = ""
+    detail = ""
     if resp.status_code == 200:
         try:
-            state = str(resp.json().get("state") or "")
+            body = resp.json()
+            state = str(body.get("state") or "")
+            detail = str(body.get("detail") or "")
         except Exception:
             state = ""
     if resp.status_code == 404 or state == "failed":
         retries = _retry_counts.get(h, 0) + 1
         _retry_counts[h] = retries
         # First retry is immediate (e.g. switch node); subsequent retries use exponential
-        # cooldown (5m -> 15m -> 1h -> 4h) so titles are never permanently abandoned.
+        # cooldown (5m -> 15m -> 1h -> 4h) persisted as epoch seconds so restarts keep backoff.
         cooldown = _L3_COOLDOWN_SECS[min(retries - 1, len(_L3_COOLDOWN_SECS) - 1)]
-        _retry_not_before[h] = time.monotonic() + cooldown
+        next_retry_ts = time.time() + cooldown
+        _retry_not_before[h] = next_retry_ts
         _submitted_jobs.pop(h, None)
         _archived_submitted.discard(h)
+        err_msg = detail or ("job lost (404)" if resp.status_code == 404 else "failed")
+        await _persist_archive_state(
+            h,
+            "failed",
+            last_node=node_id,
+            last_job_id=job_id,
+            last_error=err_msg[:300],
+            retry_count=retries,
+            next_retry_at=next_retry_ts,
+        )
         log.warning(
             f"Idle L3 sweeper detected failed/lost job {job_id} for {h[:12]}... "
             f"(attempt {retries}, next retry in {int(cooldown)}s)"
         )
+        # Auto-swap to an alternate HD magnet in all_magnets after >=2 zero-byte / metadata failures.
+        is_zero_stall = (
+            "stalled for 300s at 0/" in detail
+            or "stalled for 180s at 0/" in detail
+            or "timed out waiting for metadata" in detail
+        )
+        if retries >= 2 and is_zero_stall:
+            try:
+                from core.db.archive_state import swap_stalled_liked_magnet
+                from core.db.write_queue import db_write
+
+                swapped = await db_write(swap_stalled_liked_magnet, h)
+                if swapped:
+                    code, new_h, _new_mag = swapped
+                    log.info(
+                        f"Auto-swapped stalled liked title {code} from {h[:12]} to HD alternate {new_h[:12]}"
+                    )
+            except Exception as exc:
+                log.debug(f"Auto-swap skipped for {h[:12]}: {exc}")
         return cooldown == 0.0
     return False
 
@@ -338,6 +448,7 @@ async def run_liked_l3_sweep_once(
     omesh = get_omesh_url()
     if not omesh:
         return None
+    await _hydrate_archive_state_once()
     remaining_slots, node_urls = await _idle_archive_slots(omesh)
 
     from core.db.write_queue import db_read
@@ -358,6 +469,7 @@ async def run_liked_l3_sweep_once(
                 _l3_confirmed.add(h)
                 _archived_submitted.add(h)
                 _submitted_jobs.pop(h, None)
+                await _persist_archive_state(h, "archived", retry_count=0, next_retry_at=0.0)
                 continue
         except Exception as exc:
             log.debug(f"Idle L3 sweeper check failed for {h[:12]}: {exc}")
@@ -369,10 +481,19 @@ async def run_liked_l3_sweep_once(
         if (
             remaining_slots > 0
             and h not in _archived_submitted
-            and time.monotonic() >= _retry_not_before.get(h, 0.0)
+            and time.time() >= _retry_not_before.get(h, 0.0)
         ):
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
             if await submit_bt_archive_job(h, raw_magnet):
+                jid, nid = _submitted_jobs.get(h, ("", ""))
+                await _persist_archive_state(
+                    h,
+                    "running",
+                    last_node=nid or None,
+                    last_job_id=jid or None,
+                    retry_count=_retry_counts.get(h, 0),
+                    next_retry_at=_retry_not_before.get(h, 0.0),
+                )
                 log.info(f"Idle L3 sweeper queued liked title {h[:12]}... for bt_archive")
                 if first_dispatched is None:
                     first_dispatched = h

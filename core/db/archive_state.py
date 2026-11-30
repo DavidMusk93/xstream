@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from core.db.connection import _conn
+
+_BTIH_RE = re.compile(r"xt=urn:btih:([a-f0-9]{40})", re.IGNORECASE)
+
+
+def _extract_hash(magnet: str | None) -> str:
+    if not magnet:
+        return ""
+    m = _BTIH_RE.search(magnet)
+    return m.group(1).lower() if m else ""
+
+
+def _parse_size_gb(raw: Any) -> float:
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    s = str(raw or "").strip().lower()
+    m = re.search(r"([\d.]+)\s*(gb|mb|tb)?", s)
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    unit = m.group(2) or "gb"
+    if unit == "tb":
+        return val * 1024.0
+    if unit == "mb":
+        return val / 1024.0
+    return val
+
+
+def load_archive_states() -> dict[str, dict[str, Any]]:
+    """Load persisted L3 archive state rows keyed by lowercase magnet_hash."""
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT magnet_hash, status, last_node, last_job_id, last_error,
+                   retry_count, next_retry_at
+            FROM archive_state
+            """
+        ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for h, status, node, jid, err, retries, next_retry in rows:
+            if not h:
+                continue
+            out[str(h).strip().lower()] = {
+                "status": str(status or "pending"),
+                "last_node": node,
+                "last_job_id": jid,
+                "last_error": err,
+                "retry_count": int(retries or 0),
+                "next_retry_at": float(next_retry or 0.0),
+            }
+        return out
+    finally:
+        conn.close()
+
+
+def upsert_archive_state(
+    magnet_hash: str,
+    status: str,
+    *,
+    last_node: str | None = None,
+    last_job_id: str | None = None,
+    last_error: str | None = None,
+    retry_count: int = 0,
+    next_retry_at: float = 0.0,
+) -> None:
+    """Persist an L3 archive state transition into PostgreSQL."""
+    h = magnet_hash.strip().lower()
+    if not h:
+        return
+    conn = _conn()
+    try:
+        conn.execute(
+            """
+            INSERT INTO archive_state (
+                magnet_hash, status, last_node, last_job_id, last_error,
+                retry_count, next_retry_at, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (magnet_hash) DO UPDATE SET
+                status = EXCLUDED.status,
+                last_node = COALESCE(EXCLUDED.last_node, archive_state.last_node),
+                last_job_id = COALESCE(EXCLUDED.last_job_id, archive_state.last_job_id),
+                last_error = EXCLUDED.last_error,
+                retry_count = EXCLUDED.retry_count,
+                next_retry_at = EXCLUDED.next_retry_at,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (h, status, last_node, last_job_id, last_error, int(retry_count), float(next_retry_at)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def swap_stalled_liked_magnet(stalled_hash: str) -> tuple[str, str, str] | None:
+    """Swap a liked title whose magnet repeatedly stalled at 0B to an alternate HD magnet in all_magnets.
+
+    Returns (code, new_hash, new_magnet) if swapped, else None. Only swaps to HD/FHD/4K
+    or >= 3.0 GB alternatives so SD downgrades never enter L3.
+    """
+    h = stalled_hash.strip().lower()
+    if not h:
+        return None
+    conn = _conn()
+    try:
+        row = conn.execute(
+            """
+            SELECT id, code, all_magnets
+            FROM titles
+            WHERE user_liked = 1 AND LOWER(magnet_hash) = %s
+            LIMIT 1
+            """,
+            (h,),
+        ).fetchone()
+        if not row:
+            return None
+        title_id, code, all_magnets = row
+        if not isinstance(all_magnets, list):
+            return None
+
+        # Avoid cycling back to hashes that already failed repeatedly in archive_state.
+        bad_rows = conn.execute(
+            "SELECT magnet_hash FROM archive_state WHERE retry_count >= 2 AND status = 'failed'"
+        ).fetchall()
+        bad_hashes = {str(r[0]).strip().lower() for r in bad_rows if r and r[0]}
+        bad_hashes.add(h)
+
+        for item in all_magnets:
+            if not isinstance(item, dict):
+                continue
+            cand_mag = str(item.get("magnet") or item.get("url") or "").strip()
+            cand_hash = _extract_hash(cand_mag)
+            if not cand_hash or cand_hash in bad_hashes:
+                continue
+            res = str(item.get("resolution") or item.get("quality") or "").strip()
+            res_l = res.lower()
+            size_gb = _parse_size_gb(item.get("size") or item.get("size_gb"))
+            is_hd = any(k in res_l for k in ("1080", "fhd", "4k", "2160")) or size_gb >= 3.0
+            if not is_hd:
+                continue
+            new_res = res or "[FHD]"
+            conn.execute(
+                """
+                UPDATE titles
+                SET magnet = %s,
+                    magnet_hash = %s,
+                    resolution = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """,
+                (cand_mag, cand_hash, new_res, title_id),
+            )
+            conn.commit()
+            return (str(code), cand_hash, cand_mag)
+        return None
+    finally:
+        conn.close()
