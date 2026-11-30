@@ -156,10 +156,14 @@
               v-else
               :key="job.id"
               class="list-row px-3 py-2.5 mt-1 rounded-2xl"
+              :title="`${job.code} (${job.node_id}) · ${job.state} · ${formatJobTime(job.updated_at)}\n${job.detail}`"
             >
               <div class="flex items-center gap-2">
                 <p class="text-[14px] font-semibold text-foreground truncate min-w-0">{{ job.code }}</p>
                 <span class="chip bg-black/[0.06] text-foreground shrink-0">{{ job.node_id }}</span>
+                <span v-if="job.updated_at" class="text-[11px] text-foreground-muted/75 tabular-nums shrink-0">
+                  {{ formatJobTime(job.updated_at) }}
+                </span>
                 <span
                   class="ml-auto shrink-0 flex items-center gap-1.5 text-[11px] font-medium tabular-nums"
                   :class="job.state === 'failed' ? 'text-danger' : job.state === 'running' ? 'text-amber-600' : 'text-foreground-muted'"
@@ -168,7 +172,10 @@
                   {{ job.state }}
                 </span>
               </div>
-              <p class="mt-1 text-[11px] text-foreground-muted truncate">{{ job.detail }}</p>
+              <p
+                class="mt-1 text-[11px] leading-snug line-clamp-2 break-words"
+                :class="job.state === 'failed' ? 'text-danger/85' : 'text-foreground-muted'"
+              >{{ job.detail }}</p>
             </div>
           </template>
 
@@ -358,6 +365,17 @@ const l3UsedPct = computed(() => {
 })
 
 const archiveRunningCount = computed(() => tiers.value?.archive?.running ?? 0)
+
+function formatJobTime(unixSec?: number): string {
+  if (!unixSec) return ''
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - unixSec)
+  const d = new Date(unixSec * 1000)
+  const hhmm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  if (diffSec < 60) return `${hhmm} · just now`
+  if (diffSec < 3600) return `${hhmm} · ${Math.floor(diffSec / 60)}m ago`
+  if (diffSec < 86400) return `${hhmm} · ${Math.floor(diffSec / 3600)}h ago`
+  return `${hhmm} · ${Math.floor(diffSec / 86400)}d ago`
+}
 
 const archiveQueueItems = computed(() => {
   const jobs = tiers.value?.archive?.jobs || []
