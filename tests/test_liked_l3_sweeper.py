@@ -239,3 +239,45 @@ async def test_liked_l3_sweeper_retries_failed_job_and_respects_disk_cap(
     fake._nodes_payload["peers"][0]["active_jobs"] = 1
     slots, _ = await bt_client._idle_archive_slots("http://127.0.0.1:8767")
     assert slots == 0
+
+
+@pytest.mark.asyncio
+async def test_liked_l3_sweeper_stops_after_max_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a hash reaches _L3_MAX_RETRIES failures, sweeper stops dispatching it."""
+    monkeypatch.setenv("XSTREAM_OMESH_URL", "http://127.0.0.1:8767")
+    monkeypatch.delenv("XSTREAM_BT_URL", raising=False)
+    monkeypatch.setattr(bt_client, "_archived_submitted", set())
+    monkeypatch.setattr(bt_client, "_l3_confirmed", set())
+    monkeypatch.setattr(bt_client, "_submitted_jobs", {})
+    monkeypatch.setattr(bt_client, "_retry_counts", {})
+    monkeypatch.setattr(bt_client, "_retry_not_before", {})
+    monkeypatch.setattr(bt_client, "_archive_state_loaded", True)
+    monkeypatch.setattr(bt_client, "_watchers", {})
+
+    h = "1234" * 10
+    bt_client._retry_counts[h] = bt_client._L3_MAX_RETRIES
+
+    fake = _FakeAsyncClient(
+        nodes_payload={
+            "node_id": "cc",
+            "peers": [
+                {
+                    "id": "rn",
+                    "healthy": True,
+                    "bt_enabled": True,
+                    "active_jobs": 0,
+                    "free_disk_bytes": 40 * 1024**3,
+                }
+            ],
+        },
+        check_sources={h: "local-bt"},
+    )
+    monkeypatch.setattr(bt_client, "_get_client", lambda: fake)
+
+    dispatched = await bt_client.run_liked_l3_sweep_once(
+        lambda: [(f"magnet:?xt=urn:btih:{h}", h)]
+    )
+    assert dispatched is None
+    assert fake.posted == []

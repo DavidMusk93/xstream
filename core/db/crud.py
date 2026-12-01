@@ -1199,13 +1199,14 @@ def blacklist_titles(entries: list[tuple[int, str, str]], conn=None) -> int:
             cur.executemany(
                 """
                 INSERT INTO title_blacklist (star_id, code, reason)
-                VALUES (%s, %s, %s)
+                SELECT %s, %s, %s
+                WHERE EXISTS (SELECT 1 FROM stars WHERE id = %s)
                 ON CONFLICT (star_id, code) DO UPDATE SET
                     reason = EXCLUDED.reason,
                     skip_count = title_blacklist.skip_count + 1,
                     last_seen = now()
                 """,
-                entries,
+                [(sid, code, reason, sid) for sid, code, reason in entries],
             )
         return len(entries)
     finally:

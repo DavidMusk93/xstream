@@ -231,6 +231,8 @@ async def _hydrate_archive_state_once() -> None:
             if st["status"] == "archived":
                 _l3_confirmed.add(h)
                 _archived_submitted.add(h)
+            elif st["status"] == "exhausted":
+                _retry_counts[h] = max(st["retry_count"], _L3_MAX_RETRIES)
             else:
                 if st["retry_count"] > 0:
                     _retry_counts[h] = st["retry_count"]
@@ -376,27 +378,34 @@ async def _check_failed_submitted_job(
     if resp.status_code == 404 or state == "failed":
         retries = _retry_counts.get(h, 0) + 1
         _retry_counts[h] = retries
+        exhausted = retries >= _L3_MAX_RETRIES
         # First retry is immediate (e.g. switch node); subsequent retries use exponential
         # cooldown (5m -> 15m -> 1h -> 4h) persisted as epoch seconds so restarts keep backoff.
-        cooldown = _L3_COOLDOWN_SECS[min(retries - 1, len(_L3_COOLDOWN_SECS) - 1)]
-        next_retry_ts = time.time() + cooldown
+        cooldown = 0.0 if exhausted else _L3_COOLDOWN_SECS[min(retries - 1, len(_L3_COOLDOWN_SECS) - 1)]
+        next_retry_ts = 0.0 if exhausted else (time.time() + cooldown)
         _retry_not_before[h] = next_retry_ts
         _submitted_jobs.pop(h, None)
         _archived_submitted.discard(h)
         err_msg = detail or ("job lost (404)" if resp.status_code == 404 else "failed")
         await _persist_archive_state(
             h,
-            "failed",
+            "exhausted" if exhausted else "failed",
             last_node=node_id,
             last_job_id=job_id,
             last_error=err_msg[:300],
             retry_count=retries,
             next_retry_at=next_retry_ts,
         )
-        log.warning(
-            f"Idle L3 sweeper detected failed/lost job {job_id} for {h[:12]}... "
-            f"(attempt {retries}, next retry in {int(cooldown)}s)"
-        )
+        if exhausted:
+            log.warning(
+                f"Idle L3 sweeper exhausted retries for {h[:12]}... after {retries} attempts "
+                f"(last job {job_id}); stopping automatic retries"
+            )
+        else:
+            log.warning(
+                f"Idle L3 sweeper detected failed/lost job {job_id} for {h[:12]}... "
+                f"(attempt {retries}/{_L3_MAX_RETRIES}, next retry in {int(cooldown)}s)"
+            )
         # Auto-swap to an alternate HD magnet in all_magnets after >=2 zero-byte / metadata failures.
         is_zero_stall = (
             "stalled for 300s at 0/" in detail
@@ -427,7 +436,7 @@ async def _check_failed_submitted_job(
                             log.debug(f"L1 cleanup after auto-swap failed for {h[:12]}: {exc}")
             except Exception as exc:
                 log.debug(f"Auto-swap skipped for {h[:12]}: {exc}")
-        return cooldown == 0.0
+        return (not exhausted) and (cooldown == 0.0)
     return False
 
 
@@ -492,6 +501,7 @@ async def run_liked_l3_sweep_once(
         if (
             remaining_slots > 0
             and h not in _archived_submitted
+            and _retry_counts.get(h, 0) < _L3_MAX_RETRIES
             and time.time() >= _retry_not_before.get(h, 0.0)
         ):
             raw_magnet = (magnet or "").strip() or f"magnet:?xt=urn:btih:{h}"
@@ -1296,17 +1306,25 @@ async def get_cache_tiers(*, force: bool = False) -> dict[str, Any]:
     archive_jobs = archive_jobs[:30]
 
     l3_hashes = sorted(await _ensure_l3_confirmed_populated())
+    l3_set = set(l3_hashes)
     try:
         from core.db.write_queue import db_read
 
-        total_liked = len(await db_read(_fetch_liked_hashes_sync))
+        liked_hashes_all = await db_read(_fetch_liked_hashes_sync)
+        total_liked = len(liked_hashes_all)
+        exhausted_total = sum(
+            1
+            for h in liked_hashes_all
+            if h not in l3_set and _retry_counts.get(h, 0) >= _L3_MAX_RETRIES
+        )
     except Exception:
         total_liked = len(l3_hashes)
+        exhausted_total = 0
 
     running_total = sum(1 for j in archive_jobs if j["state"] == "running")
     queued_total = sum(1 for j in archive_jobs if j["state"] == "queued")
     failed_total = sum(1 for j in archive_jobs if j["state"] == "failed")
-    pending_total = max(0, total_liked - len(l3_hashes) - running_total - queued_total)
+    pending_total = max(0, total_liked - len(l3_hashes) - running_total - queued_total - exhausted_total)
 
     l3_used = max(0, l3_total - l3_avail)
     l2_used = max(0, l2_total - l2_free)
