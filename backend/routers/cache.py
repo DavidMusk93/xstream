@@ -59,12 +59,14 @@ async def delete_cache(
 
 @router.post("/gc-orphans")
 async def gc_orphans(engine: Any = Depends(get_engine)):
-    """Manually trigger orphan torrent GC / quota eviction."""
+    """Manually trigger orphan torrent GC (L1 + L3 + archive_state) and quota eviction."""
     if bt_client.is_enabled():
-        res = await bt_client.cache_evict()
-        removed = len(res.get("evicted_hashes", []))
+        gc_res = await bt_client.gc_orphaned_caches()
+        evict_res = await bt_client.cache_evict()
+        evicted = len(evict_res.get("evicted_hashes", []))
+        removed = int(gc_res.get("removed", 0)) + evicted
         await publish_event("cache.update", {"action": "gc", "removed": removed})
-        return {"removed": removed, **res}
+        return {"removed": removed, **gc_res, **evict_res}
     removed = await asyncio.to_thread(engine.gc_orphaned_torrents)
     await publish_event("cache.update", {"action": "gc", "removed": removed})
     return {"removed": removed}

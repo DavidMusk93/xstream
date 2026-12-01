@@ -161,3 +161,49 @@ def swap_stalled_liked_magnet(stalled_hash: str) -> tuple[str, str, str] | None:
         return None
     finally:
         conn.close()
+
+
+def delete_archive_states(hashes: list[str]) -> int:
+    """Delete archive_state rows for the given magnet hashes."""
+    norm = sorted({h.strip().lower() for h in hashes if h and h.strip()})
+    if not norm:
+        return 0
+    conn = _conn()
+    try:
+        cur = conn.execute(
+            "DELETE FROM archive_state WHERE LOWER(magnet_hash) = ANY(%s)",
+            (norm,),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+    finally:
+        conn.close()
+
+
+def list_orphan_archive_states() -> list[tuple[str, str]]:
+    """Return (magnet_hash, status) rows in archive_state no longer referenced by any title.
+
+    Preserves failed-magnet rows that are still referenced inside an existing
+    title's ``all_magnets`` list so auto-swap does not cycle back to them.
+    """
+    conn = _conn()
+    try:
+        rows = conn.execute(
+            """
+            SELECT LOWER(a.magnet_hash), COALESCE(a.status, 'pending')
+            FROM archive_state a
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM titles t
+                WHERE LOWER(t.magnet_hash) = LOWER(a.magnet_hash)
+                   OR (
+                       a.status = 'failed'
+                       AND t.all_magnets IS NOT NULL
+                       AND t.all_magnets::text ILIKE '%' || a.magnet_hash || '%'
+                   )
+            )
+            """
+        ).fetchall()
+        return [(str(h), str(st)) for h, st in rows if h]
+    finally:
+        conn.close()

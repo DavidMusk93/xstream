@@ -839,7 +839,7 @@ impl BtEngine {
     /// Delete a torrent from the session, optionally removing downloaded files.
     ///
     /// # Errors
-    /// Returns [`BtError::InvalidInput`] or [`BtError::Internal`].
+    /// Returns [`BtError::InvalidInput`], [`BtError::NotFound`], or [`BtError::Internal`].
     pub async fn remove(&self, raw_hash: &str, delete_files: DeleteFiles) -> Result<(), BtError> {
         let hash = normalize_hash(raw_hash)
             .ok_or_else(|| BtError::InvalidInput("invalid info-hash".to_string()))?;
@@ -866,9 +866,12 @@ impl BtEngine {
         if let Ok(mut fg) = self.last_foreground_at.write() {
             fg.remove(&hash);
         }
-        if self.session.get(id).is_none() && aborted_pending.is_some() {
+        if self.session.get(id).is_none() {
             self.tracker.forget(&hash);
-            return Ok(());
+            if aborted_pending.is_some() {
+                return Ok(());
+            }
+            return Err(BtError::NotFound(hash));
         }
         let remove_disk = matches!(delete_files, DeleteFiles::Remove);
         self.session

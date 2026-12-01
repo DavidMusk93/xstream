@@ -261,8 +261,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Clean up orphan torrents on startup (caused by historical bugs or interrupted deletion flows)
     try:
-        removed = await asyncio.to_thread(engine.gc_orphaned_torrents)
-        log.info(f"Startup GC removed {removed} orphan torrent(s)")
+        from backend.services import bt_client as _bt_client
+        if _bt_client.is_enabled():
+            gc_res = await _bt_client.gc_orphaned_caches()
+            log.info(
+                f"Startup GC removed {gc_res.get('removed', 0)} orphan(s) "
+                f"(l1={gc_res.get('l1_removed', 0)}, l3={gc_res.get('l3_removed', 0)}, "
+                f"archive_state={gc_res.get('archive_state_removed', 0)})"
+            )
+        else:
+            removed = await asyncio.to_thread(engine.gc_orphaned_torrents)
+            log.info(f"Startup GC removed {removed} orphan torrent(s)")
     except Exception as e:
         log.warning(f"Startup GC failed: {e}")
 

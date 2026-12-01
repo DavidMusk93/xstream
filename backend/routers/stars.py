@@ -480,13 +480,31 @@ async def add_star(request: AddStarRequest) -> AddStarResponse:
 # ── Delete Star ─────────────────────────────────────────────────────
 
 def _star_magnet_hashes(code: str) -> list[str]:
+    from core.db.archive_state import _extract_hash
+
     conn = _db_conn()
     try:
         rows = conn.execute(
-            "SELECT magnet_hash FROM titles WHERE star_code = %s AND magnet_hash IS NOT NULL",
+            "SELECT magnet_hash, all_magnets FROM titles WHERE star_code = %s",
             [code],
         ).fetchall()
-        return [h for (h,) in rows if h]
+        seen: set[str] = set()
+        hashes: list[str] = []
+        for h, all_mags in rows:
+            if h:
+                hl = str(h).strip().lower()
+                if hl and hl not in seen:
+                    seen.add(hl)
+                    hashes.append(hl)
+            if isinstance(all_mags, list):
+                for item in all_mags:
+                    if not isinstance(item, dict):
+                        continue
+                    alt_h = _extract_hash(str(item.get("magnet") or item.get("url") or ""))
+                    if alt_h and alt_h not in seen:
+                        seen.add(alt_h)
+                        hashes.append(alt_h)
+        return hashes
     finally:
         conn.close()
 
@@ -520,24 +538,32 @@ async def delete_star(
     if not deleted:
         log.warning(f"star {code} removed from config but not found in db")
 
-    # Clear all caches and tracing bits for this actor's titles
+    # Clear all L1/L2/L3 caches, archive_state rows, and tracing bits for this actor's titles
     from backend.services import bt_client
+    from core.db.archive_state import delete_archive_states
 
     for hash_str in magnet_hashes:
         try:
             if bt_client.is_enabled():
-                await bt_client.set_pin(hash_str, pinned=False)
-                try:
-                    await bt_client.cache_delete(hash_str)
-                    log.info(f"delete_star: removed torrent via xstream_bt {hash_str[:12]}... for {code}")
-                except HTTPException as exc:
-                    if exc.status_code != 404:
-                        raise
+                res = await bt_client.purge_hash(hash_str)
+                if res.get("l1_deleted") or res.get("l3_deleted"):
+                    log.info(
+                        f"delete_star: purged {hash_str[:12]}... for {code} "
+                        f"(l1={res.get('l1_deleted')}, l3={res.get('l3_deleted')})"
+                    )
             else:
                 await asyncio.to_thread(engine.remove_torrent, hash_str)
                 log.info(f"delete_star: removed torrent {hash_str[:12]}... for {code}")
         except Exception as e:
             log.warning(f"delete_star: failed to remove torrent {hash_str[:12]}... for {code}: {e}")
+
+    if magnet_hashes:
+        try:
+            removed_arch = await db_write(delete_archive_states, magnet_hashes)
+            if removed_arch:
+                log.info(f"delete_star: removed {removed_arch} archive_state row(s) for {code}")
+        except Exception as e:
+            log.warning(f"delete_star: failed to clean archive_state for {code}: {e}")
 
     invalidate_stars_cache()
     log.info(f"star deleted: {code}")

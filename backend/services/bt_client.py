@@ -414,6 +414,17 @@ async def _check_failed_submitted_job(
                     log.info(
                         f"Auto-swapped stalled liked title {code} from {h[:12]} to HD alternate {new_h[:12]}"
                     )
+                    # Unpin and remove the old stalled hash from local L1 xstream_bt so it
+                    # does not linger as an orphan initializing/pinned torrent.
+                    if is_enabled():
+                        try:
+                            await set_pin(h, pinned=False)
+                            await cache_delete(h)
+                        except HTTPException as exc:
+                            if exc.status_code != 404:
+                                log.debug(f"L1 cleanup after auto-swap failed for {h[:12]}: {exc}")
+                        except Exception as exc:
+                            log.debug(f"L1 cleanup after auto-swap failed for {h[:12]}: {exc}")
             except Exception as exc:
                 log.debug(f"Auto-swap skipped for {h[:12]}: {exc}")
         return cooldown == 0.0
@@ -924,6 +935,133 @@ async def set_pin(hash_str: str, *, pinned: bool) -> None:
         await _get_client().request(method, f"{base}/api/cache/pin/{hash_str}", timeout=5.0)
     except Exception as exc:
         log.warning(f"xstream_bt pin sync failed for {hash_str[:12]}: {exc}")
+
+
+def _forget_l3_memory(h: str) -> None:
+    """Remove a hash from in-memory L3 archive tracking sets and invalidate tiers cache."""
+    global _tiers_cache
+    _l3_confirmed.discard(h)
+    _archived_submitted.discard(h)
+    _submitted_jobs.pop(h, None)
+    _retry_counts.pop(h, None)
+    _retry_not_before.pop(h, None)
+    _tiers_cache = None
+
+
+async def delete_ostore_media(hash_str: str) -> bool:
+    """Delete xstream/media/<hash>.mp4 from ostore (L2 local + L3 Google Drive).
+
+    Returns True if an object was deleted, False if not present (404) or unconfigured.
+    """
+    h = hash_str.strip().lower()
+    if not h:
+        return False
+    ostore_url = os.environ.get("OSTORE_URL", "http://127.0.0.1:8781").strip().rstrip("/")
+    ostore_tok = os.environ.get("OSTORE_TOKEN", "").strip()
+    headers = {"Authorization": f"Bearer {ostore_tok}"} if ostore_tok else {}
+    deleted = False
+    try:
+        resp = await _get_client().delete(
+            f"{ostore_url}/api/files/xstream/media/{h}.mp4",
+            headers=headers,
+            timeout=30.0,
+        )
+        if resp.status_code < 300:
+            deleted = True
+            log.info(f"Deleted ostore/L3 media xstream/media/{h[:12]}....mp4")
+        elif resp.status_code != 404:
+            log.warning(
+                f"ostore delete xstream/media/{h[:12]}....mp4 returned {resp.status_code}: {resp.text[:200]}"
+            )
+    except Exception as exc:
+        log.warning(f"ostore delete failed for {h[:12]}: {exc}")
+    _forget_l3_memory(h)
+    return deleted
+
+
+async def purge_hash(hash_str: str) -> dict[str, bool]:
+    """Purge a torrent hash across L1 (xstream_bt) and L2/L3 (ostore/GDrive)."""
+    h = hash_str.strip().lower()
+    if not h:
+        return {"l1_deleted": False, "l3_deleted": False}
+    l1_deleted = False
+    if is_enabled():
+        await set_pin(h, pinned=False)
+        try:
+            await cache_delete(h)
+            l1_deleted = True
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+    l3_deleted = await delete_ostore_media(h)
+    return {"l1_deleted": l1_deleted, "l3_deleted": l3_deleted}
+
+
+def _fetch_all_title_hashes_sync() -> set[str]:
+    from core.db.connection import _conn as _db_conn
+
+    conn = _db_conn()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT LOWER(magnet_hash) FROM titles "
+            "WHERE magnet_hash IS NOT NULL AND magnet_hash <> ''"
+        ).fetchall()
+        return {str(r[0]).strip().lower() for r in rows if r and r[0]}
+    finally:
+        conn.close()
+
+
+async def gc_orphaned_caches() -> dict[str, Any]:
+    """Reconcile L1 (xstream_bt), L2/L3 (ostore), and archive_state against DB titles."""
+    from core.db.archive_state import delete_archive_states, list_orphan_archive_states
+    from core.db.write_queue import db_read, db_write
+
+    db_hashes = await db_read(_fetch_all_title_hashes_sync)
+    l1_removed = 0
+    l3_removed = 0
+    archive_state_removed = 0
+
+    # 1. Remove L1 xstream_bt torrents not present in DB titles (skipping active watchers).
+    if is_enabled():
+        try:
+            cl = await cache_list()
+            for item in cl.get("items") or []:
+                h = str(item.get("hash") or "").strip().lower()
+                if not h or h in db_hashes or h in _watchers:
+                    continue
+                await set_pin(h, pinned=False)
+                try:
+                    await cache_delete(h)
+                    l1_removed += 1
+                    log.info(f"gc_orphaned_caches: removed L1 orphan {h[:12]}...")
+                except HTTPException as exc:
+                    if exc.status_code != 404:
+                        log.warning(f"gc_orphaned_caches: L1 delete failed for {h[:12]}: {exc}")
+        except Exception as exc:
+            log.warning(f"gc_orphaned_caches: L1 scan failed: {exc}")
+
+    # 2. Remove orphan archive_state rows and any corresponding L2/L3 ostore media files.
+    try:
+        orphan_rows = await db_read(list_orphan_archive_states)
+        orphan_hashes: list[str] = []
+        for h, status in orphan_rows:
+            orphan_hashes.append(h)
+            if status in ("archived", "running"):
+                if await delete_ostore_media(h):
+                    l3_removed += 1
+            else:
+                _forget_l3_memory(h)
+        if orphan_hashes:
+            archive_state_removed = await db_write(delete_archive_states, orphan_hashes)
+    except Exception as exc:
+        log.warning(f"gc_orphaned_caches: archive_state/L3 cleanup failed: {exc}")
+
+    return {
+        "l1_removed": l1_removed,
+        "l3_removed": l3_removed,
+        "archive_state_removed": archive_state_removed,
+        "removed": l1_removed + l3_removed + archive_state_removed,
+    }
 
 
 def _fmt_bytes(num: int) -> str:

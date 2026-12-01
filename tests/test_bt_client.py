@@ -226,4 +226,79 @@ async def test_check_stream_prefers_omesh_and_falls_back_to_bt(monkeypatch):
     assert seen_fb[1].startswith("http://127.0.0.1:8766/")
 
 
+@pytest.mark.asyncio
+async def test_gc_orphaned_caches_removes_l1_l3_and_archive_state(monkeypatch):
+    """gc_orphaned_caches removes L1 orphans, L3 ostore media, and orphan archive_state rows."""
+    from core.db import archive_state as arch_mod
+    from core.db import write_queue as wq_mod
+
+    monkeypatch.setenv("XSTREAM_BT_URL", "http://127.0.0.1:8766")
+    monkeypatch.setenv("OSTORE_URL", "http://127.0.0.1:8781")
+
+    h_keep = "a" * 40
+    h_l1_orphan = "b" * 40
+    h_l3_orphan = "c" * 40
+    h_failed_orphan = "d" * 40
+
+    async def fake_db_read(fn, *args, **kwargs):
+        if fn is bt_client._fetch_all_title_hashes_sync:
+            return {h_keep}
+        if fn is arch_mod.list_orphan_archive_states:
+            return [(h_l3_orphan, "archived"), (h_failed_orphan, "failed")]
+        return fn(*args, **kwargs)
+
+    deleted_arch: list[list[str]] = []
+
+    async def fake_db_write(fn, *args, **kwargs):
+        if fn is arch_mod.delete_archive_states:
+            deleted_arch.append(list(args[0]))
+            return len(args[0])
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(wq_mod, "db_read", fake_db_read)
+    monkeypatch.setattr(wq_mod, "db_write", fake_db_write)
+
+    unpinned: list[str] = []
+    l1_deleted: list[str] = []
+    ostore_deleted: list[str] = []
+
+    async def fake_cache_list() -> dict:
+        return {"items": [{"hash": h_keep}, {"hash": h_l1_orphan}]}
+
+    async def fake_set_pin(h: str, *, pinned: bool) -> None:
+        if not pinned:
+            unpinned.append(h)
+
+    async def fake_cache_delete(h: str) -> dict:
+        l1_deleted.append(h)
+        return {"deleted": True}
+
+    def ostore_handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE" and "/api/files/xstream/media/" in str(request.url):
+            ostore_deleted.append(str(request.url))
+            return httpx.Response(200, json={"deleted": True, "tier": "l3-gdrive"})
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(ostore_handler))
+    monkeypatch.setattr(bt_client, "_get_client", lambda: client)
+    monkeypatch.setattr(bt_client, "cache_list", fake_cache_list)
+    monkeypatch.setattr(bt_client, "set_pin", fake_set_pin)
+    monkeypatch.setattr(bt_client, "cache_delete", fake_cache_delete)
+
+    res = await bt_client.gc_orphaned_caches()
+    await client.aclose()
+
+    assert res == {
+        "l1_removed": 1,
+        "l3_removed": 1,
+        "archive_state_removed": 2,
+        "removed": 4,
+    }
+    assert unpinned == [h_l1_orphan]
+    assert l1_deleted == [h_l1_orphan]
+    assert ostore_deleted == [f"http://127.0.0.1:8781/api/files/xstream/media/{h_l3_orphan}.mp4"]
+    assert deleted_arch == [[h_l3_orphan, h_failed_orphan]]
+
+
+
 
