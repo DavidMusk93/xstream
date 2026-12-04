@@ -1,0 +1,8 @@
+[Unit]
+Description=xstream Health Watchdog Probe
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /root/xstream/scripts/xstream_watchdog.py
+User=root

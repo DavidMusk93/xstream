@@ -13,6 +13,9 @@ or the owner — injects what it sees; see docs/design/x-inject.md.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -231,16 +234,98 @@ class CreatorInjectRequest(BaseModel):
     content: str | dict[str, Any] | list[Any]
 
 
+# ── Creators response cache (write-invalidated + ETag/304 + SWR) ────
+_creators_cache: dict[str, Any] = {
+    "body": None,
+    "etag": None,
+    "ts": 0.0,
+    "gen": 0,
+    "dirty": True,
+}
+CREATORS_CACHE_TTL = 300.0
+_creators_build_lock = asyncio.Lock()
+_creators_refresh_task: asyncio.Task[None] | None = None
+
+
+def invalidate_creators_cache() -> None:
+    _creators_cache["dirty"] = True
+    _creators_cache["gen"] += 1
+    _schedule_creators_refresh()
+
+
+def _creators_cache_fresh() -> bool:
+    return (
+        _creators_cache["body"] is not None
+        and not _creators_cache["dirty"]
+        and (time.time() - _creators_cache["ts"]) < CREATORS_CACHE_TTL
+    )
+
+
+def _schedule_creators_refresh() -> None:
+    global _creators_refresh_task
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _creators_refresh_task is not None and not _creators_refresh_task.done():
+        return
+
+    async def _bg() -> None:
+        try:
+            await _rebuild_creators_cache()
+        except Exception as exc:
+            log.warning(f"Background creators cache refresh failed: {exc}")
+
+    _creators_refresh_task = loop.create_task(_bg())
+
+
+async def _rebuild_creators_cache() -> tuple[bytes, str]:
+    async with _creators_build_lock:
+        if _creators_cache_fresh():
+            return _creators_cache["body"], _creators_cache["etag"]
+        gen = _creators_cache["gen"]
+        creators = await db_read(db.load_creators)
+        for c in creators:
+            if c.get("avatar"):
+                c["avatar"] = x_media.proxy_url(c["avatar"])
+            for post in c.get("posts", []):
+                post["media"] = [x_media.proxy_url(u) for u in post.get("media") or []]
+        payload = {"count": len(creators), "creators": creators, "inject": CREATOR_HELP}
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        etag = hashlib.blake2b(body, digest_size=16).hexdigest()
+        if _creators_cache["gen"] == gen:
+            _creators_cache.update(body=body, etag=etag, ts=time.time(), dirty=False)
+        else:
+            _creators_cache.update(body=body, etag=etag, ts=time.time(), dirty=True)
+        return body, etag
+
+
+async def prewarm_creators_cache() -> None:
+    """Warm /api/social/x/creators cache on startup so page load hits RAM (~1ms)."""
+    try:
+        await _rebuild_creators_cache()
+        log.info("Creators API cache prewarmed")
+    except Exception as exc:
+        log.warning(f"Creators cache prewarm failed: {exc}")
+
+
+async def _get_creators_payload() -> tuple[bytes, str]:
+    if _creators_cache_fresh():
+        return _creators_cache["body"], _creators_cache["etag"]
+    if _creators_cache["body"] is not None and not _creators_cache["dirty"]:
+        _schedule_creators_refresh()
+        return _creators_cache["body"], _creators_cache["etag"]
+    return await _rebuild_creators_cache()
+
+
 @router.get("/x/creators")
-async def list_creators() -> dict[str, Any]:
-    """Every injected body creator with its newest posts (agent to-do list)."""
-    creators = await db_read(db.load_creators)
-    for c in creators:
-        if c.get("avatar"):
-            c["avatar"] = x_media.proxy_url(c["avatar"])
-        for post in c.get("posts", []):
-            post["media"] = [x_media.proxy_url(u) for u in post.get("media") or []]
-    return {"count": len(creators), "creators": creators, "inject": CREATOR_HELP}
+async def list_creators(request: Request) -> Response:
+    """Every injected body creator with its newest posts (cached + ETag/304)."""
+    body, etag = await _get_creators_payload()
+    headers = {"Cache-Control": "no-cache", "ETag": f'"{etag}"'}
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 @router.post("/x/creators")
@@ -290,6 +375,7 @@ async def inject_creators(request: CreatorInjectRequest) -> dict[str, Any]:
         asyncio.create_task(x_media.warm(warm_urls))
     if updated:
         invalidate_stars_cache()
+        invalidate_creators_cache()
         await publish_event("creator.social", {"handles": [r["handle"] for r in updated]})
         log.info(f"creator inject: {len(updated)} creator(s)")
     if not updated and results:
@@ -306,6 +392,7 @@ async def unfollow_creator(
     if not deleted:
         raise HTTPException(status_code=404, detail="creator not found")
     invalidate_stars_cache()
+    invalidate_creators_cache()
     await publish_event("creator.social", {"handles": [handle], "removed": True})
     log.info(f"creator removed: {handle}")
     return {"handle": handle, "deleted": True}

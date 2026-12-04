@@ -10,8 +10,11 @@ Environment=NITRO_HOST=0.0.0.0
 Environment=NITRO_PORT=3000
 ExecStart=/usr/bin/node .output/server/index.mjs
 Restart=always
-RestartSec=5s
+RestartSec=3s
 User=root
+LimitNOFILE=65536
+MemoryLow=128M
+OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target

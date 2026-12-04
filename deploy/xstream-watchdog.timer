@@ -1,0 +1,10 @@
+[Unit]
+Description=Run xstream Health Watchdog every 60 seconds
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

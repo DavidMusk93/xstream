@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import time
 import uuid
 
@@ -83,19 +83,50 @@ def _get_engine() -> TorrentEngine | _DisabledLegacyEngine:
     return TorrentEngine(CACHE_DIR, max_size_gb=0)
 
 
-class AccessLogMiddleware(BaseHTTPMiddleware):
-    """Log every HTTP request (method, URL, status code, elapsed time, client IP, trace_id)."""
-    async def dispatch(self, request: Request, call_next):
+class AccessLogMiddleware:
+    """Pure ASGI access-log middleware (zero streaming/SSE buffering overhead)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
         start = time.perf_counter()
-        client = request.client.host if request.client else "-"
-        method = request.method
-        path = request.url.path
-        tid = request.headers.get("x-trace-id") or uuid.uuid4().hex[:16]
+        client_info = scope.get("client")
+        client = client_info[0] if client_info else "-"
+        method = scope.get("method", "-")
+        path = scope.get("path", "-")
+
+        tid = ""
+        for k, v in scope.get("headers") or ():
+            if k == b"x-trace-id":
+                tid = v.decode("latin-1", errors="ignore")
+                break
+        if not tid:
+            tid = uuid.uuid4().hex[:16]
         set_trace_id(tid)
 
+        status_code = 500
+        logged = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code, logged
+            if message["type"] == "http.response.start":
+                status_code = int(message.get("status", 200))
+                headers = list(message.get("headers") or ())
+                headers.append((b"x-trace-id", tid.encode("latin-1")))
+                message = {**message, "headers": headers}
+                if not logged:
+                    logged = True
+                    elapsed = (time.perf_counter() - start) * 1000
+                    access_log.info(f"{method} {path} {client} -> {status_code} ({elapsed:.1f}ms)")
+            await send(message)
+
         try:
-            response = await call_next(request)
-            status_code = response.status_code
+            await self.app(scope, receive, send_wrapper)
         except Exception as exc:
             elapsed = (time.perf_counter() - start) * 1000
             access_log.error(
@@ -103,11 +134,6 @@ class AccessLogMiddleware(BaseHTTPMiddleware):
                 exc_info=True,
             )
             raise
-
-        elapsed = (time.perf_counter() - start) * 1000
-        access_log.info(f"{method} {path} {client} -> {status_code} ({elapsed:.1f}ms)")
-        response.headers["x-trace-id"] = tid
-        return response
 
 
 @asynccontextmanager
@@ -281,8 +307,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if bridge is not None:
         bridge.start()
 
-    # Prewarm /api/stars cache in the background so the first page open hits RAM (~1ms)
+    # Prewarm /api/stars and /api/social/x/creators caches in the background so
+    # the first page open hits RAM (~1ms).
     asyncio.create_task(stars.prewarm_stars_cache())
+    asyncio.create_task(social.prewarm_creators_cache())
 
     yield
 

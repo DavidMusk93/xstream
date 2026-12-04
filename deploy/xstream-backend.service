@@ -1,17 +1,23 @@
 [Unit]
 Description=xstream Backend (FastAPI + BitTorrent)
-After=network.target postgresql.service
+After=network.target postgresql.service xstream-bt.service
 Requires=postgresql.service
+Wants=xstream-bt.service
 
 [Service]
 Type=simple
 WorkingDirectory=/root/xstream
 Environment=PYTHONPATH=/root/xstream
+Environment=LD_PRELOAD=/lib/x86_64-linux-gnu/libjemalloc.so.2
+Environment=MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000
 EnvironmentFile=/etc/xstream.env
 ExecStart=/root/xstream/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --log-level info
-Restart=on-failure
-RestartSec=5s
+Restart=always
+RestartSec=3s
 User=root
+LimitNOFILE=65536
+MemoryLow=256M
+OOMScoreAdjust=-500
 
 [Install]
 WantedBy=multi-user.target
