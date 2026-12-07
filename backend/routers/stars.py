@@ -542,20 +542,26 @@ async def delete_star(
     from backend.services import bt_client
     from core.db.archive_state import delete_archive_states
 
-    for hash_str in magnet_hashes:
-        try:
-            if bt_client.is_enabled():
-                res = await bt_client.purge_hash(hash_str)
-                if res.get("l1_deleted") or res.get("l3_deleted"):
-                    log.info(
-                        f"delete_star: purged {hash_str[:12]}... for {code} "
-                        f"(l1={res.get('l1_deleted')}, l3={res.get('l3_deleted')})"
-                    )
-            else:
-                await asyncio.to_thread(engine.remove_torrent, hash_str)
-                log.info(f"delete_star: removed torrent {hash_str[:12]}... for {code}")
-        except Exception as e:
-            log.warning(f"delete_star: failed to remove torrent {hash_str[:12]}... for {code}: {e}")
+    if magnet_hashes:
+        sem = asyncio.Semaphore(8)
+
+        async def _purge_one(hash_str: str) -> None:
+            async with sem:
+                try:
+                    if bt_client.is_enabled():
+                        res = await bt_client.purge_hash(hash_str)
+                        if res.get("l1_deleted") or res.get("l3_deleted"):
+                            log.info(
+                                f"delete_star: purged {hash_str[:12]}... for {code} "
+                                f"(l1={res.get('l1_deleted')}, l3={res.get('l3_deleted')})"
+                            )
+                    else:
+                        await asyncio.to_thread(engine.remove_torrent, hash_str)
+                        log.info(f"delete_star: removed torrent {hash_str[:12]}... for {code}")
+                except Exception as e:
+                    log.warning(f"delete_star: failed to remove torrent {hash_str[:12]}... for {code}: {e}")
+
+        await asyncio.gather(*(_purge_one(h) for h in magnet_hashes))
 
     if magnet_hashes:
         try:

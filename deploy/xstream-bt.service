@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Slice=xstream.slice
 WorkingDirectory=/root/xstream
 Environment=RUST_LOG=xstream_bt=info,librqbit=warn
 Environment=XSTREAM_BT_BIND=127.0.0.1:8766
@@ -18,6 +19,7 @@ RestartSec=3s
 User=root
 LimitNOFILE=65536
 MemoryLow=192M
+MemorySwapMax=0
 OOMScoreAdjust=-500
 
 [Install]

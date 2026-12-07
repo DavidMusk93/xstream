@@ -1,0 +1,8 @@
+[Unit]
+Description=xstream Production Web Services Slice
+Before=slices.target
+
+[Slice]
+# Parent cgroup v2 MemoryLow floor — required so child units' MemoryLow values
+# are actually honored by the kernel (effective memory.low = min(child, parent)).
+MemoryLow=768M

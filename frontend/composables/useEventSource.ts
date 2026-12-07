@@ -27,7 +27,43 @@ let manuallyClosed = false
 // first failure as an error, subsequent retries as local-only warnings.
 let errorReported = false
 let everConnected = false
+let lifecycleBound = false
 const MAX_RECONNECT_DELAY = 30000
+
+function reconnectImmediately() {
+  if (manuallyClosed || !hasAnyListeners()) return
+  if (es?.readyState === EventSource.OPEN) return
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+  reconnectDelay = 1000
+  connect()
+}
+
+function onVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    reconnectImmediately()
+  }
+}
+
+function onOnline() {
+  reconnectImmediately()
+}
+
+function bindLifecycleListeners() {
+  if (lifecycleBound || typeof window === 'undefined') return
+  lifecycleBound = true
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('online', onOnline)
+}
+
+function unbindLifecycleListeners() {
+  if (!lifecycleBound || typeof window === 'undefined') return
+  lifecycleBound = false
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('online', onOnline)
+}
 
 function getListeners(event: string): Set<EventHandler> {
   if (!listeners.has(event)) {
@@ -81,8 +117,9 @@ function connect() {
 
   es.onerror = () => {
     if (manuallyClosed) return
-    if (errorReported) {
-      logWarn('sse', `still disconnected, reconnecting in ${reconnectDelay}ms`)
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+    if (errorReported || isHidden) {
+      logWarn('sse', `disconnected${isHidden ? ' (background)' : ''}, reconnecting in ${reconnectDelay}ms`)
     } else {
       logError('sse', `connection error, reconnecting in ${reconnectDelay}ms`)
       errorReported = true
@@ -100,6 +137,7 @@ function connect() {
 export function onServerEvent(event: string, handler: EventHandler): () => void {
   getListeners(event).add(handler)
   manuallyClosed = false
+  bindLifecycleListeners()
   connect()
   return () => {
     getListeners(event).delete(handler)
@@ -111,6 +149,7 @@ export function onServerEvent(event: string, handler: EventHandler): () => void 
 
 export function closeEventSource() {
   manuallyClosed = true
+  unbindLifecycleListeners()
   if (reconnectTimer) clearTimeout(reconnectTimer)
   reconnectTimer = null
   es?.close()

@@ -24,6 +24,7 @@ from core.logger import get_logger
 
 router = APIRouter(prefix="/api/events", tags=["events"], dependencies=[Depends(require_auth)])
 log = get_logger("events-router")
+SSE_HEARTBEAT_SECONDS = 15
 
 
 @router.get("")
@@ -37,9 +38,10 @@ async def sse_stream() -> StreamingResponse:
             # Tell the browser to wait 3s before reconnecting after a drop.
             yield "retry: 3000\n\n"
             while True:
-                # Wait for next event with heartbeat every 30s to keep connection alive
+                # Heartbeat every 15s keeps mobile carrier / iCloud Private Relay
+                # HTTP/2 streams from idling out and dropping.
                 try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=30)
+                    payload = await asyncio.wait_for(queue.get(), timeout=SSE_HEARTBEAT_SECONDS)
                     yield f"data: {payload}\n\n"
                 except asyncio.TimeoutError:
                     yield ":heartbeat\n\n"

@@ -23,6 +23,7 @@ TARGETS: list[tuple[str, str]] = [
     ("xstream-backend.service", "http://127.0.0.1:8765/api/health"),
     ("xstream-frontend.service", "http://127.0.0.1:3000/login"),
     ("xstream-bt.service", "http://127.0.0.1:8766/health"),
+    ("caddy.service", "http://127.0.0.1:80/health"),
 ]
 
 

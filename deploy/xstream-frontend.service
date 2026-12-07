@@ -5,6 +5,7 @@ Wants=xstream-backend.service
 
 [Service]
 Type=simple
+Slice=xstream.slice
 WorkingDirectory=/root/xstream/frontend
 Environment=NITRO_HOST=0.0.0.0
 Environment=NITRO_PORT=3000
@@ -14,6 +15,7 @@ RestartSec=3s
 User=root
 LimitNOFILE=65536
 MemoryLow=128M
+MemorySwapMax=0
 OOMScoreAdjust=-500
 
 [Install]
