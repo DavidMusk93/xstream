@@ -101,9 +101,14 @@ def upsert_archive_state(
 def swap_stalled_liked_magnet(stalled_hash: str) -> tuple[str, str, str] | None:
     """Swap a liked title whose magnet repeatedly stalled at 0B to an alternate HD magnet in all_magnets.
 
-    Returns (code, new_hash, new_magnet) if swapped, else None. Only swaps to HD/FHD/4K
-    or >= 3.0 GB alternatives so SD downgrades never enter L3.
+    Returns (code, new_hash, new_magnet) if swapped, else None. Only swaps to
+    >=1080p candidates (minimum-resolution policy): explicit sub-1080p tags
+    (720p/[HD]) never qualify regardless of file size, and untagged
+    candidates qualify only from curated HD sources.
     """
+    # Local import: scrapers.v2.sinks imports core.db, so a module-level
+    # import here would be circular.
+    from scrapers.v2.sinks import magnet_is_hd_source, meets_min_resolution
     h = stalled_hash.strip().lower()
     if not h:
         return None
@@ -139,10 +144,7 @@ def swap_stalled_liked_magnet(stalled_hash: str) -> tuple[str, str, str] | None:
             if not cand_hash or cand_hash in bad_hashes:
                 continue
             res = str(item.get("resolution") or item.get("quality") or "").strip()
-            res_l = res.lower()
-            size_gb = _parse_size_gb(item.get("size") or item.get("size_gb"))
-            is_hd = any(k in res_l for k in ("1080", "fhd", "4k", "2160")) or size_gb >= 3.0
-            if not is_hd:
+            if not meets_min_resolution(res, magnet_is_hd_source(cand_mag)):
                 continue
             new_res = res or "[FHD]"
             conn.execute(

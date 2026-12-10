@@ -1103,7 +1103,7 @@ async def test_sink_conflict_preserves_cover(sink_db):
     # The sink skips titles without magnets by design — give the item one.
     item = VideoItem(
         code="ABC-001", title="new title", cover_url="https://img.test/1.jpg",
-        magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "aa" * 20)],
+        magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "aa" * 20, resolution="[FHD]")],
     )
 
     # Conflict, no fresh cover: existing blob must survive.
@@ -1137,7 +1137,7 @@ async def test_sink_conflict_preserves_cover(sink_db):
     # Fresh insert carries its cover.
     new_item = VideoItem(
         code="ABC-002", title="brand new", cover_url="https://img.test/2.jpg",
-        magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "bb" * 20)],
+        magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "bb" * 20, resolution="[FHD]")],
     )
     await sink.write_batch([new_item], {"ABC-002"}, {"ABC-002": f"data:image/jpeg;base64,{jpeg_b64}"})
     row = sink_db.execute(
@@ -1162,6 +1162,46 @@ async def test_sink_skips_titles_without_magnets(sink_db):
     assert sink_db.execute("SELECT count(*) FROM titles").fetchone()[0] == 0
 
 
+@pytest.mark.asyncio
+async def test_sink_keeps_only_at_least_1080p_candidates(sink_db):
+    # >=1080p-only policy: 720p/[HD]/untagged candidates never enter the
+    # library, and a title with only sub-1080p candidates is skipped.
+    from scrapers.v2 import sinks
+
+    sink_db.execute("INSERT INTO stars (id, name) VALUES (1, 'Star HD')")
+    sink = sinks.TitleSyncSink(star_id=1, star_code="ABC", star_name="Test")
+    fhd_mag = "magnet:?xt=urn:btih:" + "cc" * 20
+    item = VideoItem(
+        code="HDOK-001", title="mixed", cover_url="https://img.test/hd.jpg",
+        magnets=[
+            MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "dd" * 20, resolution="720p", seed=999),
+            MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "ee" * 20, resolution="[HD]", seed=999),
+            MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "ff" * 20, resolution="", seed=999),
+            MagnetCandidate(magnet=fhd_mag, resolution="[FHD]", seed=1),
+        ],
+    )
+    await sink.write_batch([item], set(), {})
+    row = sink_db.execute(
+        "SELECT resolution, magnet_hash, all_magnets FROM titles WHERE code = 'HDOK-001'"
+    ).fetchone()
+    assert row[0] == "[FHD]"
+    assert row[1] == "cc" * 20
+    assert [m["hash"] for m in row[2]] == ["cc" * 20]
+
+    weak_only = VideoItem(
+        code="HDOK-002", title="weak only", cover_url="https://img.test/hd2.jpg",
+        magnets=[
+            MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "11" * 20, resolution="720p", seed=5),
+            MagnetCandidate(magnet="magnet:?xt=urn:btih:" + "22" * 20, resolution="", seed=5),
+        ],
+    )
+    result = await sink.write_batch([weak_only], set(), {})
+    assert result["skipped_no_magnet"] == 1
+    assert sink_db.execute(
+        "SELECT count(*) FROM titles WHERE code = 'HDOK-002'"
+    ).fetchone()[0] == 0
+
+
 # ── Sink: quality rules (magnet validity, cover presence/shape) ────────
 # Titles without a usable magnet, and new titles without a usable cover,
 # must never enter the DB. Vertical (taller-than-wide) covers are
@@ -1183,7 +1223,7 @@ def _jpeg_b64(w: int, h: int) -> str:
 def _vi_item(code: str, magnet: str | None = None) -> VideoItem:
     return VideoItem(
         code=code, title=f"title {code}", cover_url=f"https://img.test/{code}.jpg",
-        magnets=[MagnetCandidate(magnet=magnet)] if magnet else [],
+        magnets=[MagnetCandidate(magnet=magnet, resolution="[FHD]")] if magnet else [],
     )
 
 
@@ -1688,7 +1728,7 @@ async def test_sink_upsert_preserves_existing_hd_magnet_against_weaker_write(sin
     sink = sinks.TitleSyncSink(star_id=1, star_code="SNOS-524", star_name="Hina Yukino")
     weak_item = VideoItem(
         code="SNOS-524", title="Debut",
-        magnets=[MagnetCandidate(magnet=weak_mag, resolution="", size="2.2gb", seed=20)],
+        magnets=[MagnetCandidate(magnet=weak_mag, resolution="1080p", size="2.2gb", seed=20)],
         all_magnet_urls=[weak_mag],
     )
     await sink.write_batch([weak_item], set(), {})
@@ -1734,7 +1774,7 @@ async def test_concurrent_same_star_upserts_preserve_hd_magnet_via_advisory_lock
     )
     weak_item = VideoItem(
         code="SNOS-524", title="Debut",
-        magnets=[MagnetCandidate(magnet=weak_mag, resolution="", size="2.2gb", seed=20)],
+        magnets=[MagnetCandidate(magnet=weak_mag, resolution="1080p", size="2.2gb", seed=20)],
         all_magnet_urls=[weak_mag],
     )
     # Minimal valid 2x1 PNG cover (landscape so COVER_MAX_HW_RATIO passes)

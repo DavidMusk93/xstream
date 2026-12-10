@@ -182,7 +182,8 @@ def test_search_ranks_magnets_by_sync_scoring(client, monkeypatch):
     assert res.status_code == 200
     (item,) = res.json()["items"]
 
-    assert [m["magnet"][20:28] for m in item["magnets"]] == ["eeeeeeee", "dddddddd"]
+    # >=1080p policy: the untagged higher-seed candidate is not offered
+    assert [m["magnet"][20:28] for m in item["magnets"]] == ["eeeeeeee"]
     assert item["magnets"][0]["is_hd"] is True
     # Top-level fields describe the scored best, not the first extractor row
     assert item["resolution"] == "[FHD]"

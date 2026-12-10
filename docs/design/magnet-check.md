@@ -37,6 +37,10 @@ POST /api/magnets/check ──→ MagnetChecker (backend/services/magnet_checker
 批量校验时 **只有 swap / dead 才 `invalidate_stars_cache()`**；纯 `ok` 刷新不改变
 `/api/stars` 可见字段，避免一轮 changed 校验把 ~2.8MB home JSON 重建上千次。
 
+候选范围（2026-12-10 起）：`all_magnets` 只保留满足 >=1080p 政策的候选
+（`meets_min_resolution`），主 magnet 死亡时绝不降级换到 720p/[HD]；
+无可用 >=1080p 候选即判 dead。存量行由 `scripts/enforce_min1080.py` 回填。
+
 判定标准：**metadata 到达 = alive**。peers>0 但 metadata 迟迟不到给一次宽限
 （活 swarm 但 metadata 慢；注意同主机其他 libtorrent session 的共享 DHT 可能
 给随机 hash 返回零星 peer，因此 peers 数只是宽限依据，不作为 alive 依据）。

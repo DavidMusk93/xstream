@@ -256,10 +256,11 @@ def load_all_title_codes(conn=None) -> set[tuple[int, str]]:
             managed.close()
 
 
-# Resolutions that count as a proper HD source. [4K]/[8KVR]/[4KVR] included:
-# makers hhd800 never covers (FALENO/DAHLIA max out at 4K uploads, VR tops at
-# 8KVR) must not be re-backfilled forever.
-HD_RESOLUTIONS = ("[FHD]", "[FHDC]", "[8KVR]", "[4KVR]", "[4K]")
+# "Has an HD source" is decided by the >=1080p minimum-resolution policy
+# (scrapers.v2.sinks.meets_min_resolution): [4K]/[8KVR]/[4KVR]/1080p tags
+# and curated HD-source uploads count, makers hhd800 never covers
+# (FALENO/DAHLIA max out at 4K uploads, VR tops at 8KVR) must not be
+# re-backfilled forever.
 
 
 def _parse_json_column(value):
@@ -300,11 +301,21 @@ def load_title_codes_missing_metadata(conn=None) -> set[tuple[int, str]]:
         magnet_rows = managed.execute(
             "SELECT star_id, code, all_magnets FROM titles WHERE all_magnets IS NOT NULL"
         ).fetchall()
+        # Local import: scrapers.v2.sinks imports core.db (circular at module level).
+        from scrapers.v2.sinks import magnet_is_hd_source, meets_min_resolution
+
         for star_id, code, all_magnets in magnet_rows:
             mags = _parse_json_column(all_magnets)
             if not isinstance(mags, list):
                 continue
-            if not any(isinstance(m, dict) and m.get("resolution") in HD_RESOLUTIONS for m in mags):
+            if not any(
+                isinstance(m, dict)
+                and meets_min_resolution(
+                    str(m.get("resolution") or ""),
+                    magnet_is_hd_source(str(m.get("magnet") or "")),
+                )
+                for m in mags
+            ):
                 result.add((star_id, code))
         return result
     finally:

@@ -29,6 +29,7 @@ from backend.services.magnet_checker import MagnetChecker, extract_hash, has_cac
 from core import db, get_logger
 from core.db.write_queue import db_read, db_write
 from core.events import publish_event
+from scrapers.v2.sinks import magnet_is_hd_source, meets_min_resolution
 
 router = APIRouter(prefix="/api/magnets", tags=["magnets"], dependencies=[Depends(require_auth)])
 log = get_logger("magnet-check")
@@ -111,7 +112,16 @@ def _candidates(item: dict[str, Any], skip_hash: str | None) -> list[dict[str, A
         except (TypeError, ValueError):
             return []
     mags = raw if isinstance(raw, list) else []
-    return [m for m in mags if isinstance(m, dict) and m.get("magnet") and m.get("hash") != skip_hash]
+    # >=1080p-only policy: sub-1080p/untagged candidates (including legacy
+    # stored lists from before the policy) are never swap targets, so a
+    # dead FHD primary is marked dead instead of downgrading to 720p.
+    return [
+        m for m in mags
+        if isinstance(m, dict) and m.get("magnet") and m.get("hash") != skip_hash
+        and meets_min_resolution(
+            str(m.get("resolution") or ""), magnet_is_hd_source(str(m.get("magnet") or ""))
+        )
+    ]
 
 
 def _process_title(item: dict[str, Any]) -> dict[str, Any]:

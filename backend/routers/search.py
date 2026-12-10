@@ -576,9 +576,14 @@ async def search_titles(q: str = Query(..., min_length=2, max_length=100)) -> Se
         seen_codes.add(nc)
         # Same best-magnet selection as the sync pipeline (hhd800 bonus,
         # resolution tier, seeds, size) — not raw extractor order.
+        # >=1080p-only policy: when an eligible candidate exists,
+        # sub-1080p versions are not offered at all.
         scored = sorted(
             it.magnets, key=lambda m: TitleSyncSink._score_magnet(m), reverse=True
         )
+        eligible = [m for m in scored if TitleSyncSink._meets_min(m)]
+        if eligible:
+            scored = eligible
         best = scored[0]
         results.append(
             SearchResultItem(

@@ -167,6 +167,21 @@ fn py_score_magnet(resolution: &str, size: &str, seed: i64, is_hhd800: bool) -> 
     scoring::score_magnet(&metrics)
 }
 
+/// Whether a magnet candidate meets the >=1080p minimum-resolution policy.
+#[pyfunction]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "PyO3 boundary matches Python MagnetCandidate.is_hhd800 boolean attribute"
+)]
+fn py_meets_min_resolution(resolution: &str, is_hhd800: bool) -> bool {
+    let source = if is_hhd800 {
+        MagnetSource::Hhd800
+    } else {
+        MagnetSource::Standard
+    };
+    scoring::meets_min_resolution(resolution, source)
+}
+
 /// HTML-unescapes a magnet URI (up to 3 passes for double-escaped sources).
 #[pyfunction]
 fn py_unescape_magnet(magnet_url: &str) -> String {
@@ -305,6 +320,7 @@ fn xstream_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEventBus>()?;
     m.add_function(wrap_pyfunction!(py_hidden_reason, m)?)?;
     m.add_function(wrap_pyfunction!(py_score_magnet, m)?)?;
+    m.add_function(wrap_pyfunction!(py_meets_min_resolution, m)?)?;
     m.add_function(wrap_pyfunction!(py_unescape_magnet, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_valid_magnet, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_ltx, m)?)?;

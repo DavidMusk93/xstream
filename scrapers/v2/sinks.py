@@ -83,6 +83,11 @@ class TitleSyncSink:
                 key=lambda m: TitleSyncSink._score_magnet(m),
                 reverse=True,
             )
+            # >=1080p-only policy (2026-12-10): sub-1080p and untagged
+            # non-curated candidates never enter the library; if nothing
+            # eligible remains the title counts as no_magnet (blacklist
+            # retry later in case a >=1080p release appears).
+            scored = [m for m in scored if TitleSyncSink._meets_min(m)]
             if not scored:
                 skipped_no_magnet += 1
                 skips.setdefault(item.code, "no_magnet")
@@ -185,13 +190,20 @@ class TitleSyncSink:
                                 continue
                             seen_hashes.add(h)
                             low_url = mag_url.lower()
+                            # Stored candidates from before the >=1080p policy may
+                            # be sub-1080p; never let them back into the pool.
+                            if not meets_min_resolution(
+                                str(entry.get("resolution") or ""),
+                                magnet_is_hd_source(mag_url),
+                            ):
+                                continue
                             incoming.append(MagnetCandidate(
                                 magnet=mag_url,
                                 resolution=str(entry.get("resolution") or ""),
                                 size=str(entry.get("size") or ""),
                                 seed=int(entry.get("seed") or 0),
                                 leech=int(entry.get("leech") or 0),
-                                is_hhd800=("hhd800" in low_url or "%2b%2b%2b" in low_url or "+++" in low_url),
+                                is_hhd800=magnet_is_hd_source(mag_url),
                             ))
                             added = True
                         if added:
@@ -376,10 +388,16 @@ class TitleSyncSink:
     @staticmethod
     def _best_resolution(item: VideoItem) -> str:
         """Pick the best resolution string from candidates (for titles table)"""
-        if not item.magnets:
+        eligible = [m for m in item.magnets if TitleSyncSink._meets_min(m)]
+        if not eligible:
             return ""
-        best = max(item.magnets, key=lambda m: TitleSyncSink._score_magnet(m))
+        best = max(eligible, key=lambda m: TitleSyncSink._score_magnet(m))
         return best.resolution
+
+    @staticmethod
+    def _meets_min(m: MagnetCandidate) -> bool:
+        """>=1080p minimum-resolution policy (delegated to Rust xstream_core)."""
+        return meets_min_resolution(m.resolution or "", bool(m.is_hhd800))
 
     @staticmethod
     def _score_magnet(m: MagnetCandidate) -> float:
@@ -402,3 +420,19 @@ class StdoutSink:
 def _extract_hash(magnet: str | None) -> str | None:
     m = re.search(r"xt=urn:btih:([a-f0-9]{40})", magnet or "", re.I)
     return m.group(1).lower() if m else None
+
+
+def meets_min_resolution(resolution: str, is_hd_source: bool) -> bool:
+    """>=1080p minimum-resolution policy (delegated to Rust xstream_core)."""
+    return xstream_core.py_meets_min_resolution(resolution or "", bool(is_hd_source))
+
+
+def magnet_is_hd_source(magnet_url: str) -> bool:
+    """Curated-HD-source markers recoverable from a stored magnet URI."""
+    low = (magnet_url or "").lower()
+    return (
+        "hhd800" in low
+        or "4k688" in low
+        or "+++" in low
+        or "%2b%2b%2b" in low
+    )

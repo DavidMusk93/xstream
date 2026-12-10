@@ -59,7 +59,7 @@ from core import db
 from core.db.write_queue import db_read, db_write
 from scrapers.v2.fetchers import HttpxFetcher
 from scrapers.v2.extractors import IJavTorrentExtractor, SukebeiRssExtractor
-from scrapers.v2.sinks import TitleSyncSink
+from scrapers.v2.sinks import TitleSyncSink, meets_min_resolution
 from scrapers.v2.schemas import VideoItem, StarConfig
 from scrapers.v2.cover_utils import download_covers_batch
 from scrapers.v2.filters import drop_hidden
@@ -297,13 +297,14 @@ def _merge_into(dst: VideoItem, src: VideoItem) -> None:
         dst.cover_url = src.cover_url
 
 
-_HD_RESOLUTIONS = frozenset({"[4K]", "[FHDC]", "[FHD]", "[8KVR]", "[4KVR]"})
-
-
 def _has_hd_magnet(item: VideoItem) -> bool:
-    """Return True if item already has an HD/hhd800/4k688 magnet candidate."""
+    """Return True if item already has a >=1080p (or curated HD-source) magnet.
+
+    Delegates to the sink's minimum-resolution policy so weak-magnet
+    enrichment and library admission agree on what counts as HD.
+    """
     return any(
-        m.is_hhd800 or m.resolution in _HD_RESOLUTIONS
+        meets_min_resolution(m.resolution or "", bool(m.is_hhd800))
         for m in item.magnets
     )
 

@@ -57,7 +57,7 @@ def test_archive_state_persist_and_hd_only_swap(pg_test_db) -> None:
                 Jsonb([
                     {"magnet": f"magnet:?xt=urn:btih:{h_dead}", "resolution": "[FHD]", "size": "5.4gb"},
                     {"magnet": f"magnet:?xt=urn:btih:{h_sd}", "resolution": "[HD/720p]", "size": "1.4gb"},
-                    {"magnet": f"magnet:?xt=urn:btih:{h_hd}", "resolution": "", "size": "5.5gb"},
+                    {"magnet": f"magnet:?xt=urn:btih:{h_hd}", "resolution": "[FHD]", "size": "5.5gb"},
                 ]),
             ),
         )

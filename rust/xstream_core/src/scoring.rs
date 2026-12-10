@@ -76,6 +76,29 @@ pub fn score_magnet(metrics: &MagnetMetrics<'_>) -> f64 {
     res_score + hhd800_bonus + seed_f + size_mb / 100.0
 }
 
+/// Whether a magnet candidate meets the minimum-resolution policy
+/// (>=1080p only, user directive 2026-12-10).
+///
+/// Explicit sub-1080p tags (`720p`, `[HD]`, `[HD/720p]`) are always
+/// rejected, even for curated HD sources. Known >=1080p tiers pass
+/// (the same tiers `score_magnet` ranks at 300+). An untagged
+/// candidate passes only when it comes from a curated HD source
+/// (`hhd800` / `+++`), whose releases are trusted >=1080p encodes;
+/// untagged standard uploads are rejected as unverifiable.
+pub fn meets_min_resolution(resolution: &str, source: MagnetSource) -> bool {
+    if resolution.to_lowercase().contains("720p") || resolution.contains("[HD]") {
+        return false;
+    }
+    let res_score_tier = resolution.contains("[8KVR]")
+        || resolution.contains("[4KVR]")
+        || resolution.contains("[4K]")
+        || resolution.to_lowercase().contains("4k")
+        || resolution.contains("[FHDC]")
+        || resolution.contains("[FHD]")
+        || resolution.contains("1080p");
+    res_score_tier || matches!(source, MagnetSource::Hhd800)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,6 +133,24 @@ mod tests {
         assert!(score_magnet(&hhd_fhd) > score_magnet(&vr_8k));
         assert!(score_magnet(&vr_8k) > score_magnet(&four_k));
         assert!(score_magnet(&four_k) > score_magnet(&plain_fhd));
+    }
+
+    #[test]
+    fn min_resolution_policy() {
+        let std = MagnetSource::Standard;
+        let hd = MagnetSource::Hhd800;
+        // Known >=1080p tags pass regardless of source.
+        for res in ["[FHD]", "[FHDC]", "[4K]", "1080p", "[4KVR]", "4k"] {
+            assert!(meets_min_resolution(res, std), "{res} must pass");
+        }
+        // Explicit sub-1080p tags fail even for curated sources.
+        for res in ["720p", "[HD]", "[HD/720p]", "[MP4/720p]"] {
+            assert!(!meets_min_resolution(res, std), "{res} must fail");
+            assert!(!meets_min_resolution(res, hd), "{res} must fail even curated");
+        }
+        // Untagged: only curated HD sources pass.
+        assert!(!meets_min_resolution("", std));
+        assert!(meets_min_resolution("", hd));
     }
 
     #[test]

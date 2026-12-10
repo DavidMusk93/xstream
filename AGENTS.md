@@ -41,6 +41,7 @@ detail: `docs/design/architecture-decisions.md`.
 - **All DB access via the psycopg pool** (`core/db/connection.py`); all writes via `core/db/write_queue.py` (`db_write`); async reads via `db_read`, never the write queue; async route code never calls the DB synchronously (`tests/test_no_blocking_db_in_handlers.py`). Schema and access rules: `docs/design/database.md`.
 - **Auth on every API router** except `/api/auth` and `/api/test` (`Depends(require_auth)`).
 - **SSE push, no frontend polling timers** (`core/events.py` + `useEventSource.ts`).
+- **Only >=1080p magnets enter the DB**: explicit `720p`/`[HD]` tags are rejected and untagged magnets pass only from curated HD sources (`meets_min_resolution` in `rust/xstream_core/src/scoring.rs`, enforced at the sink, checker swaps, archive swaps, and search lists; legacy rows via `scripts/enforce_min1080.py`).
 - **Multi-star/VR titles and no-magnet titles never enter the DB** (filtered at collection, skipped at sink). **A work must also be attributable to its star** (`scrapers/v2/verify.py`: ijavtorrent's actress links, positive evidence only) — sukebei's full-text name search otherwise imports namesakes. **Unplayable titles (dead magnet / no magnet) are never served** by `/api/stars` and are purged 7 days after `dead_since`; liked rows stay visible and are never purged.
 - **Frontend images keep natural aspect ratio** — never `object-cover` (see `docs/design/ui-design.md`).
 
