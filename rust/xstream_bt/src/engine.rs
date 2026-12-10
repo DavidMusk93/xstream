@@ -531,7 +531,7 @@ impl BtEngine {
                     }
                     match final_mode {
                         StartMode::Active => {
-                            if matches!(handle.stats().state, TorrentStatsState::Paused) {
+                            if should_unpause(handle.stats().state) {
                                 let _ = session.unpause(&handle).await;
                             }
                             let api = Api::new(Arc::clone(&session), None);
@@ -545,7 +545,13 @@ impl BtEngine {
                             .await;
                         }
                         StartMode::Paused => {
-                            if !matches!(handle.stats().state, TorrentStatsState::Paused) {
+                            // Only pause a Live torrent. Pausing an Initializing
+                            // torrent aborts its initial file check (`request_pause`)
+                            // and wedges it in `initializing` forever: librqbit never
+                            // re-runs the check until `unpause`, and no cursor can be
+                            // opened meanwhile. A torrent added with `paused: true`
+                            // lands in Paused by itself once its check completes.
+                            if should_pause_after_add(handle.stats().state) {
                                 let _ = session.pause(&handle).await;
                             }
                         }
@@ -741,7 +747,7 @@ impl BtEngine {
         self.tracker.touch(&hash);
         self.mark_foreground(&hash);
         self.enforce_on_demand_mode(&handle).await;
-        if matches!(handle.stats().state, TorrentStatsState::Paused) {
+        if should_unpause(handle.stats().state) {
             self.session
                 .unpause(&handle)
                 .await
@@ -1425,7 +1431,11 @@ impl BtEngine {
     }
 
     async fn unpause_if_paused(&self, handle: &Arc<ManagedTorrent>) {
-        if matches!(handle.stats().state, TorrentStatsState::Paused) {
+        // `Initializing` included: an explicit pause during the initial file
+        // check parks the torrent there (check aborted, `check_running` reset),
+        // and only `unpause` -> `start` clears the pause request and re-runs
+        // the check. Skipping it wedges the torrent at peers=0 forever.
+        if should_unpause(handle.stats().state) {
             if let Err(err) = self.session.unpause(handle).await {
                 debug!(error = %err, "unpause_if_paused skipped");
             }
@@ -1903,6 +1913,30 @@ enum VideoCompletion {
     Finished,
 }
 
+/// Whether `Session::unpause` should be called for a torrent in `state`.
+///
+/// `Live` torrents error on unpause, so they are excluded. `Initializing`
+/// torrents MUST be included: pausing one mid-check makes librqbit abort the
+/// check and stay in `Initializing` with no retry scheduled; only
+/// `unpause` (`start`) clears the pause request and re-runs the check.
+/// Omitting `Initializing` here wedges such torrents at peers=0 forever
+/// (regression: ABF-408 candidates stuck `initializing`, 2026-12-10).
+fn should_unpause(state: TorrentStatsState) -> bool {
+    matches!(
+        state,
+        TorrentStatsState::Paused | TorrentStatsState::Initializing { .. }
+    )
+}
+
+/// Whether a just-added torrent in `state` should be paused by the
+/// background-add Paused branch. Only `Live` qualifies: an `Initializing`
+/// torrent must be left alone to finish its check and land in `Paused`
+/// by itself (it was added with `paused: true`); calling `pause` on it
+/// aborts the check and wedges it in `Initializing`.
+fn should_pause_after_add(state: TorrentStatsState) -> bool {
+    matches!(state, TorrentStatsState::Live)
+}
+
 fn map_state(stats: &librqbit::TorrentStats, completion: VideoCompletion) -> &'static str {
     if matches!(completion, VideoCompletion::Finished) {
         return "finished";
@@ -1932,6 +1966,24 @@ fn compute_percent(done: u64, total: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn initializing_torrent_must_be_unpaused_not_paused() {
+        // Regression (ABF-408, 2026-12-10): a torrent paused during its
+        // initial file check stays `Initializing` with the check aborted;
+        // resume/seek/stream must unpause it or it wedges at peers=0.
+        let initializing = TorrentStatsState::Initializing { paused: true };
+        assert!(should_unpause(initializing));
+        assert!(should_unpause(TorrentStatsState::Paused));
+        assert!(!should_unpause(TorrentStatsState::Live));
+        assert!(!should_unpause(TorrentStatsState::Error));
+        // The background-add Paused branch must never pause an
+        // Initializing torrent (that is what wedged ABF-408).
+        assert!(!should_pause_after_add(initializing));
+        assert!(!should_pause_after_add(TorrentStatsState::Paused));
+        assert!(should_pause_after_add(TorrentStatsState::Live));
+        assert!(!should_pause_after_add(TorrentStatsState::Error));
+    }
 
     #[test]
     fn percent_handles_zero_and_bounds() {

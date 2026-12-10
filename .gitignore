@@ -47,3 +47,6 @@ test-*.js
 
 # Rust build artifacts
 rust/target/
+
+# Temporary probe/scratch files
+.tmp/
