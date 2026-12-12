@@ -114,8 +114,12 @@ ssh -N -L 5900:127.0.0.1:5900 root@<host>
 ./refresh.sh [config.json]
 
 # Export covers from title_covers blobs to images/titles/{code}/{code}.jpg
-# (also generates {code}_thumb.jpg, 400px wide, for list/grid views)
+# (also generates {code}_thumb.jpg, 400px wide, for list/grid views, plus
+# {code}_thumb.webp / {code}_mid.webp — the format /api/stars prefers)
 .venv/bin/python scripts/export_covers.py
+
+# Backfill only the WebP mirrors for covers already on disk (idempotent)
+.venv/bin/python scripts/export_covers.py --webp-only
 
 # Fetch actor covers from DMM/FANZA CDN and base64-encode them
 ./fetch-covers.sh [config.json]
@@ -125,12 +129,15 @@ ssh -N -L 5900:127.0.0.1:5900 root@<host>
 `/api/stars` returns ready-to-use cover URLs: static
 `/images/titles/{code}/{code}.jpg` (plus `cover_thumb_url` for the 400px
 variant and `cover_mid_url` for the 800px hero variant) when the files exist
-on disk, otherwise `/api/cover/{code}`. The payload only carries fields the
-frontend renders (no views/likes/charming_intro/download_url).
+on disk (`.webp` when the mirror exists, `.jpg` otherwise), otherwise
+`/api/cover/{code}`. The payload only carries fields the
+frontend renders (no views/likes/charming_intro/download_url). Titles carry
+the BitTorrent info-hash (`btih`), not the full magnet URI; the copy-magnet
+button resolves the full URI via `GET /api/stars/titles/{code}/magnet`.
 `/api/cover/{code}` itself resolves disk static file (307 redirect) →
 in-memory LRU → `title_covers` blob (+ disk backfill), so new titles never
 404 even if the disk export lagged. `?thumb=1` redirects to the small
-`{code}_thumb.jpg` variant when it exists.
+`{code}_thumb.webp` (or `.jpg`) variant when it exists.
 
 ## Common Commands
 

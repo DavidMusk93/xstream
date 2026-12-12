@@ -49,3 +49,38 @@ uv run python scripts/analyze_hero_step_metrics.py --days 7
 
 If `src_tier=api` dominates, run `scripts/export_covers.py` so `/api/stars`
 emits static mid/thumb URLs.
+
+## Cold first-load bytes (2026-12-12)
+
+`hero_step` paint metrics stayed healthy (7d: p50 1ms, p95 14ms, 95% cache
+hits), so the "loads feel slower" report came from **first-load transfer**,
+not from hero stepping. Measured with a headless Chromium run against
+production (`.tmp/probe_page_load.py` style: fresh profile, auth cookie,
+`performance.getEntriesByType('resource')`):
+
+| Item | Before | After | Fix |
+|---|---|---|---|
+| Total first-paint transfer | 2855 KB | 1965 KB (-31%) | see below |
+| `/api/stars` (zstd) | 495 KB | 291 KB | payload ships `btih`, not magnets |
+| Cover mids (`*_mid.*`) | ~145 KB each (JPEG) | ~101 KB each (WebP) | `.webp` mirrors preferred |
+| Cover thumbs | ~40 KB each | ~30 KB each | `.webp` mirrors |
+| Favicon + header logo | 129 KB each, PNG | 4 KB + 0.7 KB | `icon-64.png`, `logo-56.webp` |
+| Hero covers eager loaded | 10 shelves | 2 shelves eager, rest lazy | `eagerHero` gate |
+
+Root causes:
+
+1. **Payload grew with the library.** Full magnet URIs (dn + 5 trackers,
+   ~780B) were 1.4MB of the 2.5MB JSON; ~200 new titles/week meant a home
+   page reload pulled a payload that grew by ~50% per month.
+2. **Two 126KB PNGs on every load** — a 512px PWA icon used as the favicon and
+   a 512px logo rendered at 28/88 CSS px.
+3. **Every mounted shelf loaded its hero eagerly.** The initial layout is all
+   skeletons (~144px), so the IntersectionObserver mounts ~10 shelves before
+   the first paint; each then fetched a ~145KB mid cover.
+4. **JPEG at quality 85 for photographic covers** — WebP at q80 is ~30% smaller
+   at the same visual quality.
+
+Not fixed / next lever: the remaining 8 non-eager shelves are still fetched
+because Chrome's lazy-loading threshold (~1250px ahead) loads them anyway.
+Gating `<img>` on section visibility (not just `loading=lazy`) would remove
+another ~700KB, at the cost of a blank hero on fast scroll.
