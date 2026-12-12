@@ -107,7 +107,8 @@ def client(monkeypatch, pg_test_db):
     # Config → one followed star
     monkeypatch.setattr(search_router, "_load_config", lambda: _FAKE_CONFIG)
     # DB → xstream_test with SOLO-001 in titles (pool already points there
-    # via the pg_test_db fixture)
+    # via the pg_test_db fixture); titles.star_id is a FK, so seed the star.
+    pg_test_db.execute("INSERT INTO stars (id, code, name) VALUES (1, 'AAA-001', 'Solo')")
     pg_test_db.execute("INSERT INTO titles (star_id, code) VALUES (1, 'SOLO-001')")
 
     app = FastAPI()

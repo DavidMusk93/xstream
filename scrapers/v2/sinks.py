@@ -157,6 +157,23 @@ class TitleSyncSink:
                         "SELECT pg_advisory_xact_lock(%s, %s)",
                         (_SYNC_STAR_LOCK_NS, self.star_id),
                     )
+                    # The star can be deleted while this sync is in flight (actor
+                    # deletion purges its titles); titles.star_id is a FK with ON
+                    # DELETE CASCADE, so writing now would abort the whole batch.
+                    # Nothing to write for a star that no longer exists.
+                    if not managed.execute(
+                        "SELECT 1 FROM stars WHERE id = %s", (self.star_id,)
+                    ).fetchone():
+                        log.info(
+                            f"write_batch: {self.star_name}: star deleted mid-sync, "
+                            f"skipped {len(values)} item(s)"
+                        )
+                        return {
+                            "new": 0, "updated": 0,
+                            "skipped_no_magnet": skipped_no_magnet,
+                            "skipped_bad_cover": skipped_bad_cover,
+                            "skipped_no_cover": skipped_no_cover,
+                        }
                     # Preserve existing live magnet candidates when upserting so
                     # an ijav-only phase-A pass (or stale concurrent write) can
                     # never clobber an HD magnet already written by RSS/code
