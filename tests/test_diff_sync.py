@@ -143,8 +143,9 @@ async def test_fetch_star_rss_raises_when_all_queries_empty(monkeypatch):
     star = StarConfig(name="NoHit Star", code="TEST-001", jp="NoHit")
     with pytest.raises(sync_titles.IncompletePageError):
         await fetch_star_rss(mock_fetcher, star, SukebeiRateLimiter())
-    # 2 query variants × MAX_FETCH_ATTEMPTS
-    assert mock_fetcher.fetch.call_count == 2 * sync_titles.MAX_FETCH_ATTEMPTS
+    # 2 query variants × MAX_FETCH_ATTEMPTS, plus the soft-block canary probe
+    # that the last 0-item response triggers (which is also empty here).
+    assert mock_fetcher.fetch.call_count == 2 * sync_titles.MAX_FETCH_ATTEMPTS + 1
 
 
 @pytest.mark.asyncio
@@ -279,29 +280,99 @@ def test_rate_limiter_backoff_doubles_and_caps(monkeypatch):
     assert limiter.interval == 4.0
 
 
-def test_rate_limiter_softblock_streak_triggers_backoff(monkeypatch):
-    """N consecutive 0-raw-item responses = soft block: back off once, re-arm."""
+def test_rate_limiter_flags_zero_streak_for_canary(monkeypatch):
+    """N consecutive 0-item responses ask the caller for a canary verdict."""
     monkeypatch.setattr(sync_titles, "RSS_BASE_INTERVAL", 1.0)
     monkeypatch.setattr(sync_titles, "RSS_MAX_INTERVAL", 30.0)
     monkeypatch.setattr(sync_titles, "RSS_SOFTBLOCK_THRESHOLD", 3)
     limiter = SukebeiRateLimiter()
 
-    limiter.note_response(0)
-    limiter.note_response(0)
-    assert limiter.interval == 1.0  # below threshold: no backoff
-    limiter.note_response(0)  # streak hits threshold
+    assert limiter.note_response(0) is False
+    assert limiter.note_response(0) is False
+    assert limiter.interval == 1.0  # below threshold, nothing decided
+    assert limiter.note_response(0) is True  # threshold: probe the canary
+    assert limiter.interval == 1.0  # never back off before the verdict
+
+    # Genuine no-match verdict (obscure star names): keep the interval.
+    limiter.confirm_soft_block(False)
+    assert limiter.interval == 1.0
+    assert limiter.note_response(0) is False  # streak re-armed
+
+    # A healthy response never decays below the floor.
+    monkeypatch.setattr(sync_titles, "RSS_SOFTBLOCK_THRESHOLD", 99)
+    limiter.note_response(5)
+    assert limiter.interval == 1.0
+
+
+def test_rate_limiter_confirmed_softblock_backs_off(monkeypatch):
+    """Only a canary-confirmed soft block doubles the interval."""
+    monkeypatch.setattr(sync_titles, "RSS_BASE_INTERVAL", 1.0)
+    monkeypatch.setattr(sync_titles, "RSS_MAX_INTERVAL", 30.0)
+    monkeypatch.setattr(sync_titles, "RSS_SOFTBLOCK_THRESHOLD", 3)
+    limiter = SukebeiRateLimiter()
+
+    for _ in range(3):
+        flagged = limiter.note_response(0)
+    assert flagged is True
+    limiter.confirm_soft_block(True)
     assert limiter.interval == 2.0
 
-    # Streak re-armed: two more zeros must not back off again.
+    # Re-armed: two more zeros must not back off again on their own.
     limiter.note_response(0)
     limiter.note_response(0)
     assert limiter.interval == 2.0
 
-    # A healthy response decays the interval toward the floor.
-    limiter.note_response(5)
-    assert limiter.interval == 1.5
-    limiter.note_response(5)
-    assert limiter.interval == 1.125
+
+# ── Soft-block canary probe ───────────────────────────────────────────
+# A run of 0-item responses from obscure star names is NOT a soft block: the
+# canary query (always productively matching) decides, so sync does not slow
+# itself down for a library full of rare names.
+
+
+@pytest.mark.asyncio
+async def test_softblock_probe_keeps_interval_when_canary_has_items(monkeypatch):
+    monkeypatch.setattr(sync_titles, "RSS_BASE_INTERVAL", 0.0)
+    monkeypatch.setattr(sync_titles, "RSS_MAX_INTERVAL", 30.0)
+    monkeypatch.setattr(sync_titles, "RSS_SOFTBLOCK_THRESHOLD", 1)
+    monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
+
+    async def _fetch(url: str) -> str:
+        if f"q={sync_titles.SUKEBEI_CANARY_QUERY}" in url:
+            return _FULL_RSS  # canary is healthy → we are not throttled
+        return _EMPTY_RSS
+
+    mock_fetcher = AsyncMock()
+    mock_fetcher.fetch = AsyncMock(side_effect=_fetch)
+    limiter = SukebeiRateLimiter()
+    star = StarConfig(name="NoHit Star", code="TEST-001")
+
+    with pytest.raises(sync_titles.NoRssResultsError):
+        await fetch_star_rss(mock_fetcher, star, limiter)
+
+    assert limiter.interval == 0.0  # no backoff for genuine no-matches
+    canary_calls = [
+        c.args[0] for c in mock_fetcher.fetch.call_args_list
+        if f"q={sync_titles.SUKEBEI_CANARY_QUERY}" in c.args[0]
+    ]
+    assert canary_calls, "canary must be probed once the streak hits the threshold"
+
+
+@pytest.mark.asyncio
+async def test_softblock_probe_backs_off_when_canary_is_empty(monkeypatch):
+    monkeypatch.setattr(sync_titles, "RSS_BASE_INTERVAL", 1.0)
+    monkeypatch.setattr(sync_titles, "RSS_MAX_INTERVAL", 30.0)
+    monkeypatch.setattr(sync_titles, "RSS_SOFTBLOCK_THRESHOLD", 1)
+    monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
+
+    mock_fetcher = AsyncMock()
+    mock_fetcher.fetch = AsyncMock(return_value=_EMPTY_RSS)
+    limiter = SukebeiRateLimiter()
+    star = StarConfig(name="NoHit Star", code="TEST-001")
+
+    with pytest.raises(sync_titles.NoRssResultsError):
+        await fetch_star_rss(mock_fetcher, star, limiter)
+
+    assert limiter.interval > 1.0  # canary also empty → real soft block
 
 
 # ── SukebeiRssExtractor unit tests ─────────────────────────────────────
@@ -1092,6 +1163,10 @@ async def test_sink_conflict_preserves_cover(sink_db):
     """ON CONFLICT without a fresh cover keeps the existing blob; with one, replaces it."""
     from scrapers.v2 import sinks
 
+    sink_db.execute(
+        "INSERT INTO stars (id, code, name) VALUES (1, 'ABC-001', 'Test')"
+        " ON CONFLICT (id) DO NOTHING"
+    )
     sink_db.execute(
         "INSERT INTO titles (id, star_id, code, title) VALUES (1, 1, 'ABC-001', 'old')"
     )

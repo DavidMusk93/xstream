@@ -93,9 +93,13 @@ COVER_DOWNLOAD_CONCURRENCY = 16  # Parallel cover downloads; DMM CDN / ijav imag
 # sukebei RSS adaptive rate limiting (tests monkeypatch these to 0)
 RSS_BASE_INTERVAL = 1.0  # Floor: min seconds between any two sukebei requests (global)
 RSS_MAX_INTERVAL = 30.0  # Backoff cap
-RSS_SOFTBLOCK_THRESHOLD = 6  # Consecutive 0-item responses that mean a soft block
+RSS_SOFTBLOCK_THRESHOLD = 6  # Consecutive 0-item responses worth a canary probe
 
 SUKEBEI_RSS_URL = "https://sukebei.nyaa.si/?page=rss&q={q}&c=0_0&f=0&s=id&o=desc"
+# Canary: a term sukebei always has torrents for. A 0-item run is only a soft
+# block if this query is empty too — an obscure star name legitimately returns
+# zero items, and six of those in a row used to inflate the request interval.
+SUKEBEI_CANARY_QUERY = "SSIS"
 
 
 class IncompletePageError(Exception):
@@ -122,9 +126,9 @@ class SukebeiRateLimiter:
     Adaptive interval: starts at RSS_BASE_INTERVAL; backoff() doubles it
     (capped at RSS_MAX_INTERVAL); each successful non-empty response decays
     it back toward the floor (×0.75). A streak of RSS_SOFTBLOCK_THRESHOLD
-    consecutive 0-raw-item responses is treated as a soft block and backs
-    off once (one obscure star returning 0 items is legit; six in a row is
-    sukebei throttling us).
+    consecutive 0-raw-item responses does not back off on its own: the caller
+    probes a canary query first, because star names with no torrents at all are
+    common and indistinguishable from a soft block by item count alone.
     """
 
     def __init__(self) -> None:
@@ -146,24 +150,39 @@ class SukebeiRateLimiter:
             self._last_request_at = time.monotonic()
 
     def backoff(self) -> None:
-        """Double the interval (capped) — on HTTP 429 or a soft-block streak."""
+        """Double the interval (capped) — on HTTP 429 or a confirmed soft block."""
         self._interval = min(self._interval * 2, RSS_MAX_INTERVAL)
         log.info(f"sukebei rate limiter backoff: interval now {self._interval:.1f}s")
 
-    def note_response(self, raw_item_count: int) -> None:
-        """Feed the raw <item> count of an RSS response (pre name-filtering)."""
+    def note_response(self, raw_item_count: int) -> bool:
+        """Feed the raw <item> count of an RSS response (pre name-filtering).
+
+        Returns True when the zero streak reached RSS_SOFTBLOCK_THRESHOLD, i.e.
+        the caller should confirm with :func:`_probe_soft_block` before backing
+        off. This method never changes the interval by itself.
+        """
         if raw_item_count > 0:
             self._zero_streak = 0
             self._interval = max(self._interval * 0.75, RSS_BASE_INTERVAL)
-            return
+            return False
         self._zero_streak += 1
-        if self._zero_streak >= RSS_SOFTBLOCK_THRESHOLD:
+        return self._zero_streak >= RSS_SOFTBLOCK_THRESHOLD
+
+    def confirm_soft_block(self, confirmed: bool) -> None:
+        """Apply the canary verdict and re-arm the streak counter."""
+        height = self._zero_streak
+        self._zero_streak = 0
+        if confirmed:
             self.backoff()
             log.warning(
-                f"sukebei soft-block suspected: {self._zero_streak} consecutive "
-                f"0-item RSS responses; interval now {self._interval:.1f}s"
+                f"sukebei soft-block confirmed by canary query after {height} "
+                f"consecutive 0-item responses; interval now {self._interval:.1f}s"
             )
-            self._zero_streak = 0  # re-arm
+        else:
+            log.info(
+                f"sukebei {height} consecutive 0-item responses were genuine "
+                f"no-matches (canary returned items); interval unchanged at {self._interval:.1f}s"
+            )
 
 
 def _sort_key(item: VideoItem) -> str:
@@ -186,6 +205,32 @@ def _dedup(items: list[VideoItem]) -> list[VideoItem]:
             unique.append(it)
     unique.sort(key=_sort_key, reverse=True)
     return unique
+
+
+async def _probe_soft_block(fetcher: HttpxFetcher, limiter: SukebeiRateLimiter) -> None:
+    """Confirm a 0-item streak with a canary search before slowing the run down.
+
+    ``fetch_star_rss`` cannot tell "this star has no torrents" from "sukebei is
+    throttling us" by item count: both are HTTP 200 with a well-formed, empty
+    RSS. A canary term that always has results separates them, so a run of
+    obscure names no longer inflates the global request interval.
+
+    Inconclusive (network error, truncated page) keeps the current interval and
+    only re-arms the streak counter, so a flaky canary never silently degrades
+    throughput for the rest of the sync.
+    """
+    await limiter.acquire()
+    try:
+        rss = await fetcher.fetch(SUKEBEI_RSS_URL.format(q=SUKEBEI_CANARY_QUERY))
+    except Exception as exc:  # noqa: BLE001 - verdict is simply "unknown"
+        log.info(f"sukebei soft-block canary fetch failed ({type(exc).__name__}: {exc}); treating as inconclusive")
+        limiter.confirm_soft_block(False)
+        return
+    if not rss.rstrip().endswith("</rss>"):
+        log.info("sukebei soft-block canary returned a truncated page; treating as inconclusive")
+        limiter.confirm_soft_block(False)
+        return
+    limiter.confirm_soft_block(rss.count("<item>") == 0)
 
 
 async def fetch_star_rss(
@@ -237,7 +282,8 @@ async def fetch_star_rss(
             # Raw item count BEFORE name filtering: 0 raw items on a
             # well-formed page is sukebei's soft block, not a no-match.
             raw_items = rss.count("<item>")
-            limiter.note_response(raw_items)
+            if limiter.note_response(raw_items):
+                await _probe_soft_block(fetcher, limiter)
             try:
                 items = SukebeiRssExtractor().extract(
                     rss, star_names={star.name, star.jp, star.sync_query}
