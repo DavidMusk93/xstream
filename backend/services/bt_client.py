@@ -904,7 +904,15 @@ async def cache_metrics() -> dict[str, Any]:
 
 
 async def cache_delete(hash_str: str) -> dict[str, Any]:
-    """Forward DELETE /api/cache/{hash} to xstream_bt."""
+    """Forward DELETE /api/cache/{hash} to xstream_bt.
+
+    Idempotent by contract: a hash the daemon no longer serves (404, or its
+    librqbit handle outlived the internal torrent row and DELETE answers 500
+    ``delete failed: no such torrent in db``) is reported as
+    ``already_absent`` instead of raising. Callers purge whole libraries
+    (actor deletion), where one stale hash used to surface as a per-hash
+    warning avalanche in the router log.
+    """
     base = get_base_url()
     assert base is not None
     try:
@@ -913,8 +921,10 @@ async def cache_delete(hash_str: str) -> dict[str, Any]:
         log.error(f"xstream_bt cache_delete failed: {exc}")
         raise HTTPException(status_code=503, detail="BitTorrent daemon unavailable")
     if resp.status_code == 404:
-        raise HTTPException(status_code=404, detail="Torrent not found")
+        return {"hash": hash_str, "deleted": False, "already_absent": True}
     if resp.status_code >= 400:
+        if "no such torrent" in resp.text:
+            return {"hash": hash_str, "deleted": False, "already_absent": True}
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
     _stop_watch(hash_str)
     asyncio.create_task(_fanout_bt({"action": "delete", "hash": hash_str}))
@@ -989,22 +999,30 @@ async def delete_ostore_media(hash_str: str) -> bool:
     return deleted
 
 
-async def purge_hash(hash_str: str) -> dict[str, bool]:
-    """Purge a torrent hash across L1 (xstream_bt) and L2/L3 (ostore/GDrive)."""
+async def purge_hash(hash_str: str) -> dict[str, Any]:
+    """Purge a torrent hash across L1 (xstream_bt) and L2/L3 (ostore/GDrive).
+
+    ``l1_already_absent`` reports hashes the daemon no longer serves: the
+    requested end state (gone) already holds, so bulk callers do not count it
+    as a failure.
+    """
     h = hash_str.strip().lower()
     if not h:
-        return {"l1_deleted": False, "l3_deleted": False}
+        return {"l1_deleted": False, "l1_already_absent": False, "l3_deleted": False}
     l1_deleted = False
+    l1_already_absent = False
     if is_enabled():
         await set_pin(h, pinned=False)
         try:
-            await cache_delete(h)
-            l1_deleted = True
+            res = await cache_delete(h)
+            l1_already_absent = bool(res.get("already_absent"))
+            l1_deleted = not l1_already_absent
         except HTTPException as exc:
             if exc.status_code != 404:
                 raise
+            l1_already_absent = True
     l3_deleted = await delete_ostore_media(h)
-    return {"l1_deleted": l1_deleted, "l3_deleted": l3_deleted}
+    return {"l1_deleted": l1_deleted, "l1_already_absent": l1_already_absent, "l3_deleted": l3_deleted}
 
 
 def _fetch_all_title_hashes_sync() -> set[str]:

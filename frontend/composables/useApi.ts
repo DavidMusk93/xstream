@@ -25,6 +25,15 @@ export function useApi() {
     return res._data
   }
 
+  async function getTitleMagnet(code: string) {
+    const res = await $fetch.raw(`/api/stars/titles/${encodeURIComponent(code)}/magnet`, {
+      baseURL: config.public.apiBase,
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { code: string; magnet: string }
+  }
+
   async function getCacheMetrics() {
     const res = await $fetch.raw('/api/cache/metrics', {
       baseURL: config.public.apiBase,
@@ -199,6 +208,7 @@ export function useApi() {
     injectCreators,
     unfollowCreator,
     addTorrent,
+    getTitleMagnet,
     getCacheMetrics,
     getCacheItems,
     deleteCache,

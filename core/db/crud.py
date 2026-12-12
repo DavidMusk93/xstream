@@ -1039,6 +1039,29 @@ def load_title_for_magnet_check(code: str, conn=None) -> dict | None:
 
 
 @trace_db
+def load_title_magnet_by_code(code: str, conn=None) -> dict | None:
+    """Return ``{code, magnet}`` for one title (on-demand full magnet fetch).
+
+    ``/api/stars`` ships only the info-hash per title; the copy-magnet action
+    asks for the full URI here.
+    """
+    managed, should_close = _managed_conn(conn)
+    try:
+        row = managed.execute(
+            """
+            SELECT code, magnet FROM titles
+            WHERE lower(code) = lower(%s) AND magnet IS NOT NULL AND magnet <> ''
+            LIMIT 1
+            """,
+            (code.strip(),),
+        ).fetchone()
+        return {"code": row[0], "magnet": row[1]} if row else None
+    finally:
+        if should_close:
+            managed.close()
+
+
+@trace_db
 def load_titles_for_magnet_check(scope: str = "changed", conn=None) -> list[dict]:
     """Load titles whose primary magnet needs a liveness check.
 

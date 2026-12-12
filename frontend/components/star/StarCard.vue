@@ -235,8 +235,8 @@
                   :srcset="heroSrcset(title)"
                   sizes="(min-width: 1280px) 740px, (min-width: 1024px) 60vw, (min-width: 808px) 760px, calc(100vw - 32px)"
                   :alt="idx === displayIndex ? title.code : ''"
-                  :fetchpriority="idx === displayIndex ? 'high' : 'low'"
-                  :loading="idx === displayIndex ? 'eager' : 'lazy'"
+                  :fetchpriority="idx === displayIndex && eagerHero ? 'high' : 'low'"
+                  :loading="idx === displayIndex && eagerHero ? 'eager' : 'lazy'"
                   decoding="async"
                   draggable="false"
                   class="hero-hi absolute inset-0 w-full h-full object-contain block [transition-timing-function:var(--ease-out)]"
@@ -440,12 +440,12 @@
 
             <!-- Cache tier pill (top-left: L3 Cloud / L1 Local) -->
             <span
-              v-if="getCacheTier(title.magnet) === 'L3'"
+              v-if="getCacheTier(title.btih) === 'L3'"
               class="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-wide bg-black/55 text-sky-300 backdrop-blur-md pointer-events-none"
               title="Archived in Google Drive L3"
             >L3</span>
             <span
-              v-else-if="getCacheTier(title.magnet) === 'L1'"
+              v-else-if="getCacheTier(title.btih) === 'L1'"
               class="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-wide bg-black/55 text-emerald-300 backdrop-blur-md pointer-events-none"
               title="Cached in local L1"
             >L1</span>
@@ -526,6 +526,15 @@ const emit = defineEmits<{
 
 const { track } = useTrack()
 const { add: addLog } = useEventLog()
+
+// Hero selection state must exist before the aura watchers below: a `watch`
+// getter is evaluated synchronously at creation, and reading `activeIndex`
+// from a declaration further down threw "Cannot access 'P' before
+// initialization" on every mount (console.error, watcher never registered).
+const activeIndex = ref(0)
+/** Keyboard burst target — metadata leads; hero track catches up in one slide. */
+const pendingIndex = ref<number | null>(null)
+const displayIndex = computed(() => pendingIndex.value ?? activeIndex.value)
 
 // ── Chromatic Persona & Desire Aura ─────────────────────────────────
 const localProfile = ref<StarProfile>({ ...(props.star.profile ?? {}) })
@@ -642,16 +651,19 @@ async function saveProfile() {
     savingProfile.value = false
   }
 }
-const { likeTitle, deleteStar } = useApi()
+const { likeTitle, deleteStar, getTitleMagnet } = useApi()
 const { getCacheTier } = useCacheTiers()
 
 const id = computed(() => props.star.code.toLowerCase())
-const activeIndex = ref(0)
-/** Keyboard burst target — metadata leads; hero track catches up in one slide. */
-const pendingIndex = ref<number | null>(null)
-const displayIndex = computed(() => pendingIndex.value ?? activeIndex.value)
+
+// Only the first two shelves pay the eager-hero cost. Every mounted shelf used
+// to load its active hero eagerly, and the initial all-skeleton layout makes
+// the IntersectionObserver mount ~10 shelves at once, so a cold home page
+// fetched ~10 x 145KB mid covers before the user scrolled anywhere. Later
+// shelves stay lazy: Chrome loads them as they approach the viewport.
+const eagerHero = computed(() => (props.index ?? 0) <= 1)
 const activeTitle = computed(() => props.star.titles?.[displayIndex.value] || null)
-const activeCacheTier = computed(() => getCacheTier(activeTitle.value?.magnet))
+const activeCacheTier = computed(() => getCacheTier(activeTitle.value?.btih))
 const total = computed(() => props.star.titles?.length ?? 0)
 
 const HERO_TRACK_MS = 280
@@ -1278,8 +1290,10 @@ const copied = ref(false)
 const likingCodes = ref<Set<string>>(new Set())
 const activeLiking = computed(() => !!activeTitle.value && likingCodes.value.has(activeTitle.value.code))
 const activeLiked = computed(() => activeTitle.value?.user_liked ?? false)
+// The list payload carries only the info-hash (Title.btih); play opens the
+// player by hash, so a full magnet URI is never needed here.
 const activePlayable = computed(() =>
-  !!activeTitle.value?.magnet && activeTitle.value?.magnet_status !== 'dead'
+  !!activeTitle.value?.btih && activeTitle.value?.magnet_status !== 'dead'
 )
 
 watch(() => props.star.titles, (titles, prev) => {
@@ -1311,7 +1325,7 @@ function onPlay() {
   if (!activePlayable.value) return
   track('play', { code: activeTitle.value.code, star_code: props.star.code })
   addLog({ kind: 'action', title: `Play ${activeTitle.value.code}`, detail: props.star.name, state: 'info' })
-  emit('play', activeTitle.value.magnet!, activeTitle.value.code, props.star.code)
+  emit('play', activeTitle.value.btih!, activeTitle.value.code, props.star.code)
 }
 
 const justLiked = ref(false)
@@ -1353,13 +1367,24 @@ async function toggleLike() {
   await toggleTitleLike(activeTitle.value)
 }
 
-function copyMagnet() {
-  const magnet = activeTitle.value?.magnet
+async function copyMagnet() {
+  const title = activeTitle.value
+  if (!title) return
+  // /api/stars ships only the info-hash; resolve the full URI (with trackers
+  // and dn) on demand — the copy button is the only consumer.
+  let magnet = title.magnet
+  if (!magnet) {
+    try {
+      magnet = (await getTitleMagnet(title.code)).magnet
+    } catch {
+      return
+    }
+  }
   if (!magnet) return
   navigator.clipboard.writeText(magnet).then(() => {
     copied.value = true
     setTimeout(() => copied.value = false, 1500)
-    track('copy_magnet', { code: activeTitle.value?.code, star_code: props.star.code, meta: { source: 'hero' } })
+    track('copy_magnet', { code: title.code, star_code: props.star.code, meta: { source: 'hero' } })
   }).catch(() => {
     // ignore
   })

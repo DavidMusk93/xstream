@@ -74,10 +74,14 @@ export interface CacheTiersResponse {
 }
 
 const BTIH_RE = /xt=urn:btih:([a-f0-9]{40})/i
+const BARE_HASH_RE = /^[a-f0-9]{40}$/i
 
+/** Accepts a full magnet URI or a bare 40-hex info-hash (``Title.btih``). */
 export function extractMagnetHash(magnet?: string | null): string {
   if (!magnet) return ''
-  const m = magnet.match(BTIH_RE)
+  const trimmed = magnet.trim()
+  if (BARE_HASH_RE.test(trimmed)) return trimmed.toLowerCase()
+  const m = trimmed.match(BTIH_RE)
   return m ? m[1].toLowerCase() : ''
 }
 

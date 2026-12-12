@@ -476,10 +476,11 @@ function onStarDeleted(code: string) {
   addLog({ kind: 'action', title: `Deleted star ${code}`, state: 'success' })
 }
 
+/** `magnet` is an info-hash from the shelf (Title.btih) or a full magnet URI. */
 function openVideo(magnet: string, code = '', starCode = '') {
-  const match = magnet.match(/xt=urn:btih:([a-f0-9]{40})/i)
-  if (match) {
-    activeHash.value = match[1].toLowerCase()
+  const hash = extractMagnetHash(magnet)
+  if (hash) {
+    activeHash.value = hash
     activeCode.value = code
     activeStarCode.value = starCode
     modalOpen.value = true

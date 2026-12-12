@@ -52,6 +52,11 @@ export interface Title {
   cover_mid_url?: string
   cover_w?: number
   cover_h?: number
+  /** BitTorrent info-hash (40 hex). /api/stars ships this instead of the full
+   *  magnet URI; fetch `GET /api/stars/titles/{code}/magnet` for the full URI
+   *  (copy-magnet), which is the only action that needs trackers/dn. */
+  btih?: string
+  /** Only present on search results and on-demand magnet fetches. */
   magnet?: string
   magnet_status?: string
   number?: number

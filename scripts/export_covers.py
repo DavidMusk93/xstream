@@ -11,6 +11,8 @@ Output layout:
     images/titles/{code_lower}/{code_lower}.jpg
     images/titles/{code_lower}/{code_lower}_thumb.jpg
     images/titles/{code_lower}/{code_lower}_mid.jpg
+    images/titles/{code_lower}/{code_lower}_thumb.webp
+    images/titles/{code_lower}/{code_lower}_mid.webp
 
 All images are normalized to JPEG so the frontend can construct deterministic
 URLs without needing to know the original format. Each cover also gets a small
@@ -39,6 +41,13 @@ THUMB_WIDTH = 400
 THUMB_QUALITY = 82
 MID_WIDTH = 800
 MID_QUALITY = 85
+
+# WebP mirrors of the thumb/mid JPEGs. Photographic covers lose ~30% of their
+# bytes at visually identical quality, and the home page pulls ~30 of these
+# images on a cold load -- they dominate the first-paint budget.
+WEBP_METHOD = 6
+THUMB_WEBP_QUALITY = 78
+MID_WEBP_QUALITY = 80
 
 
 def _decode_b64(cover: str | bytes) -> bytes:
@@ -98,6 +107,54 @@ def _ensure_thumb(code_lower: str, b64_data: str) -> bool:
 
 def _ensure_mid(code_lower: str, b64_data: str) -> bool:
     return _ensure_variant(code_lower, b64_data, "_mid", MID_WIDTH, MID_QUALITY)
+
+
+def _ensure_variant_webp(dir_path: Path, code_lower: str, suffix: str, quality: int) -> bool:
+    """Encode ``{code}{suffix}.webp`` from the already-exported JPEG variant.
+
+    Re-encoding from the resized JPEG (instead of the full-size original) keeps
+    peak memory at thumbnail size, so a full backfill can run on a small host.
+    Returns True when the .webp exists afterwards.
+    """
+    src = dir_path / f"{code_lower}{suffix}.jpg"
+    dst = dir_path / f"{code_lower}{suffix}.webp"
+    if dst.exists() and dst.stat().st_size > 0:
+        return True
+    if not (src.exists() and src.stat().st_size > 0):
+        return False
+    try:
+        with Image.open(src) as img:
+            img.load()
+            if img.mode != "RGB":
+                img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, format="WEBP", quality=quality, method=WEBP_METHOD)
+        dst.write_bytes(out.getvalue())
+        return True
+    except Exception as exc:
+        print(f"Failed to generate {suffix}.webp for {code_lower}: {exc}", file=sys.stderr)
+        return False
+
+
+def backfill_webp() -> dict[str, int]:
+    """Generate missing thumb/mid .webp mirrors for every exported cover."""
+    stats = {"dirs": 0, "thumb_webp": 0, "mid_webp": 0, "failed": 0}
+    if not IMAGES_DIR.exists():
+        return stats
+    for dir_path in sorted(IMAGES_DIR.iterdir()):
+        if not dir_path.is_dir():
+            continue
+        stats["dirs"] += 1
+        code_lower = dir_path.name
+        if _ensure_variant_webp(dir_path, code_lower, "_thumb", THUMB_WEBP_QUALITY):
+            stats["thumb_webp"] += 1
+        else:
+            stats["failed"] += 1
+        if _ensure_variant_webp(dir_path, code_lower, "_mid", MID_WEBP_QUALITY):
+            stats["mid_webp"] += 1
+        else:
+            stats["failed"] += 1
+    return stats
 
 
 def export_covers() -> dict[str, int]:
@@ -192,12 +249,33 @@ def export_covers() -> dict[str, int]:
 
 
 def main() -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Export title covers to disk")
+    parser.add_argument(
+        "--webp-only",
+        action="store_true",
+        help="Only backfill thumb/mid .webp mirrors from the exported JPEGs",
+    )
+    args = parser.parse_args()
+
+    if args.webp_only:
+        webp_stats = backfill_webp()
+        print(
+            "Cover webp backfill complete: "
+            f"dirs={webp_stats['dirs']}, thumb_webp={webp_stats['thumb_webp']}, "
+            f"mid_webp={webp_stats['mid_webp']}, failed={webp_stats['failed']}"
+        )
+        return 0 if webp_stats["failed"] == 0 else 1
+
     stats = export_covers()
+    webp_stats = backfill_webp()
     print(
         f"Cover export complete: "
         f"total={stats['total']}, exported={stats['exported']}, "
         f"skipped={stats['skipped']}, failed={stats['failed']}, "
-        f"thumbs={stats['thumbs']}, mids={stats['mids']}"
+        f"thumbs={stats['thumbs']}, mids={stats['mids']}, "
+        f"thumb_webp={webp_stats['thumb_webp']}, mid_webp={webp_stats['mid_webp']}"
     )
     return 0 if stats["failed"] == 0 else 1
 

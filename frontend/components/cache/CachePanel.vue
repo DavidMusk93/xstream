@@ -332,14 +332,10 @@ const hashToInfo = computed(() => {
   const map: Record<string, { code: string; number: number; starName: string }> = {}
   for (const star of (props.stars || [])) {
     for (const t of (star.titles || [])) {
-      if (t.magnet) {
-        const match = t.magnet.match(/xt=urn:btih:([a-f0-9]{40})/i)
-        if (match) {
-          const hash = match[1].toLowerCase()
-          if (!map[hash]) {
-            map[hash] = { code: t.code, number: t.number || 0, starName: star.name || '' }
-          }
-        }
+      // /api/stars ships the info-hash; older payloads may still carry magnet.
+      const hash = extractMagnetHash(t.btih || t.magnet)
+      if (hash && !map[hash]) {
+        map[hash] = { code: t.code, number: t.number || 0, starName: star.name || '' }
       }
     }
   }

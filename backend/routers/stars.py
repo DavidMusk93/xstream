@@ -118,17 +118,19 @@ def _rewrite_x_media_urls(x_profiles: dict[str, Any]) -> None:
         for post in prof.get("posts", []):
             post["media"] = [_x_media_proxy(u) for u in post.get("media") or []]
 
-_cover_file_index: dict[str, tuple[bool, bool, bool]] = {}
+_cover_file_index: dict[str, tuple[bool, bool, bool, bool, bool]] = {}
 _cover_file_index_ts: float = 0.0
 _cover_file_index_lock = threading.Lock()
 COVER_FILE_INDEX_TTL = 120.0
 
 
-def _scan_cover_files(codes: set[str]) -> dict[str, tuple[bool, bool, bool]]:
-    """Map each title code -> (has_full, has_thumb, has_mid) from images/titles/.
+def _scan_cover_files(codes: set[str]) -> dict[str, tuple[bool, bool, bool, bool, bool]]:
+    """Map each title code -> (has_full, has_thumb, has_mid, has_thumb_webp, has_mid_webp).
 
-    Backed by ``xstream_core.py_scan_cover_files`` (Rust) and guarded by a lock
-    so concurrent rebuilds never race on the cached index.
+    Backed by ``xstream_core.py_scan_cover_files`` (Rust), which reports the
+    JPEG artifacts; the .webp mirrors written by ``scripts/export_covers.py``
+    are probed here (two stats per code, cached for the whole index TTL) so the
+    Rust binding does not need to know about the newer format.
     """
     global _cover_file_index, _cover_file_index_ts
     titles_dir = os.path.join(IMAGES_DIR, "titles")
@@ -138,10 +140,25 @@ def _scan_cover_files(codes: set[str]) -> dict[str, tuple[bool, bool, bool]]:
             _cover_file_index = xstream_core.py_scan_cover_files(titles_dir)
             _cover_file_index_ts = now
         snapshot = _cover_file_index
-    return {
-        c.upper(): snapshot.get(c.upper(), (False, False, False))
-        for c in codes
-    }
+
+    def _webp(code: str, suffix: str) -> bool:
+        path = os.path.join(titles_dir, code.lower(), f"{code.lower()}{suffix}.webp")
+        try:
+            return os.path.getsize(path) > 0
+        except OSError:
+            return False
+
+    out: dict[str, tuple[bool, bool, bool, bool, bool]] = {}
+    for c in codes:
+        has_full, has_thumb, has_mid = snapshot.get(c.upper(), (False, False, False))
+        out[c.upper()] = (
+            has_full,
+            has_thumb,
+            has_mid,
+            has_thumb and _webp(c, "_thumb"),
+            has_mid and _webp(c, "_mid"),
+        )
+    return out
 
 def _iso_utc(value: Any) -> str | None:
     """Naive timestamps are UTC (session default). Home sort reads this as added_at."""
@@ -187,7 +204,17 @@ def _build_stars_response() -> list[dict[str, Any]]:
                 'resolution', COALESCE(r.resolution, ''),
                 'cover_w', r.cover_w,
                 'cover_h', r.cover_h,
-                'magnet', COALESCE(r.magnet, ''),
+                -- BitTorrent info-hash only (40 hex): play/cache-tier lookups
+                -- need the hash, never the full magnet URI. Full magnets carry
+                -- a dn= title and 5+ trackers (~780B each, 1.4MB of a 2.5MB
+                -- payload) and the catalog grows ~200 titles/week, so shipping
+                -- them made every home page load slower over time. The full
+                -- magnet is fetched per title on demand (copy-magnet button).
+                'btih', COALESCE(
+                    NULLIF(lower(r.magnet_hash), ''),
+                    lower(substring(r.magnet from '(?i)btih:([0-9a-f]{40})')),
+                    ''
+                ),
                 'magnet_status', COALESCE(r.magnet_status, ''),
                 'user_liked', COALESCE(r.user_liked, 0)
             ) ORDER BY 
@@ -237,15 +264,24 @@ def _build_stars_response() -> list[dict[str, Any]]:
                 # hop entirely; fall back to /api/cover (DB + disk backfill)
                 # when the exported file is missing.
                 code_lower = t["code"].lower()
-                has_full, has_thumb, has_mid = cover_files.get(t["code"].upper(), (False, False, False))
+                (has_full, has_thumb, has_mid,
+                 has_thumb_webp, has_mid_webp) = cover_files.get(
+                    t["code"].upper(), (False, False, False, False, False)
+                )
                 if has_full:
                     t["cover_url"] = f"/images/titles/{code_lower}/{code_lower}.jpg"
                 else:
                     t["cover_url"] = f"/api/cover/{t['code']}"
                 if has_thumb:
-                    t["cover_thumb_url"] = f"/images/titles/{code_lower}/{code_lower}_thumb.jpg"
+                    ext = "webp" if has_thumb_webp else "jpg"
+                    t["cover_thumb_url"] = (
+                        f"/images/titles/{code_lower}/{code_lower}_thumb.{ext}"
+                    )
                 if has_mid:
-                    t["cover_mid_url"] = f"/images/titles/{code_lower}/{code_lower}_mid.jpg"
+                    ext = "webp" if has_mid_webp else "jpg"
+                    t["cover_mid_url"] = (
+                        f"/images/titles/{code_lower}/{code_lower}_mid.{ext}"
+                    )
                 t["user_liked"] = bool(t.get("user_liked", 0))
 
             result.append({
@@ -338,6 +374,21 @@ async def get_stars(request: Request) -> Response:
     if etag in request.headers.get("if-none-match", ""):
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
+
+
+@router.get("/titles/{code}/magnet")
+async def get_title_magnet(code: str = Path(..., pattern=CODE_PATTERN)) -> dict[str, str]:
+    """Full magnet URI for one title (the list payload carries only ``btih``).
+
+    The home page needs a full magnet only when the owner copies one; keeping
+    ~2k of them out of ``/api/stars`` cuts the payload roughly in half.
+    """
+    from core import db
+
+    row = await db_read(db.load_title_magnet_by_code, code)
+    if not row or not row.get("magnet"):
+        raise HTTPException(status_code=404, detail=f"no magnet for {code}")
+    return {"code": row["code"], "magnet": row["magnet"]}
 
 
 # ── Add Star ────────────────────────────────────────────────────────
@@ -544,24 +595,42 @@ async def delete_star(
 
     if magnet_hashes:
         sem = asyncio.Semaphore(8)
+        purged = 0
+        absent = 0
+        failures: list[str] = []
 
         async def _purge_one(hash_str: str) -> None:
+            nonlocal purged, absent
             async with sem:
                 try:
                     if bt_client.is_enabled():
                         res = await bt_client.purge_hash(hash_str)
                         if res.get("l1_deleted") or res.get("l3_deleted"):
-                            log.info(
-                                f"delete_star: purged {hash_str[:12]}... for {code} "
-                                f"(l1={res.get('l1_deleted')}, l3={res.get('l3_deleted')})"
-                            )
+                            purged += 1
+                        elif res.get("l1_already_absent"):
+                            absent += 1
                     else:
-                        await asyncio.to_thread(engine.remove_torrent, hash_str)
-                        log.info(f"delete_star: removed torrent {hash_str[:12]}... for {code}")
-                except Exception as e:
-                    log.warning(f"delete_star: failed to remove torrent {hash_str[:12]}... for {code}: {e}")
+                        if await asyncio.to_thread(engine.remove_torrent, hash_str):
+                            purged += 1
+                        else:
+                            absent += 1
+                except Exception as e:  # noqa: BLE001 - reported, never fatal
+                    failures.append(f"{hash_str[:12]}...: {e}")
 
         await asyncio.gather(*(_purge_one(h) for h in magnet_hashes))
+        # One summary line: a single actor delete fans out to hundreds of
+        # hashes, and per-hash logging turned a clean delete into a wall of
+        # "failed to remove torrent" warnings for hashes that were already gone.
+        log.info(
+            f"delete_star: purged {purged}/{len(magnet_hashes)} cached torrent(s) for {code}"
+            f" (already absent: {absent})"
+        )
+        if failures:
+            log.warning(
+                f"delete_star: {len(failures)} purge failure(s) for {code}: "
+                + "; ".join(failures[:5])
+                + (" …" if len(failures) > 5 else "")
+            )
 
     if magnet_hashes:
         try:
