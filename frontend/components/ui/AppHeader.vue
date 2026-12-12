@@ -4,7 +4,7 @@
       <div class="flex items-center gap-2 shrink-0">
         <slot name="leading">
           <NuxtLink to="/" class="flex items-center gap-2.5 pl-1 pr-2 h-10 rounded-full pressable" aria-label="xstream home">
-            <img src="/logo.png" alt="" class="w-7 h-7 rounded-[8px]" />
+            <img src="/logo-56.webp" alt="" class="w-7 h-7 rounded-[8px]" />
             <span class="text-[19px] font-semibold text-foreground tracking-tight">xstream</span>
           </NuxtLink>
         </slot>

@@ -5,7 +5,10 @@ export default defineNuxtConfig({
     pageTransition: { name: 'page', mode: 'out-in' },
     head: {
       link: [
-        { rel: 'icon', type: 'image/png', href: '/icon.png' },
+        // 64px favicon (~4KB), not the 512px PWA icon: browsers fetch the
+        // favicon on every cold page load, and the 512px PNG cost 126KB of
+        // the first-paint budget for a 16px tab icon.
+        { rel: 'icon', type: 'image/png', sizes: '64x64', href: '/icon-64.png' },
         { rel: 'apple-touch-icon', href: '/icon-192x192.png' },
       ],
     },
