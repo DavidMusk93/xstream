@@ -86,6 +86,23 @@ def _safe_code(code: str) -> str:
     return code_lower
 
 
+def _cover_on_disk(code: str) -> bool:
+    """True when the exported full-size JPEG for this code exists on disk.
+
+    Used by the sync sink to accept a row without a fresh blob: Caddy serves
+    these files directly, so no /api/cover fallback is needed.
+    """
+    try:
+        code_lower = _safe_code(code)
+    except ValueError:
+        return False
+    path = IMAGES_DIR / code_lower / f"{code_lower}.jpg"
+    try:
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _write_cover_to_disk(code: str, cover: str | bytes | None) -> None:
     """Persist a cover (base64 / data URI / raw bytes) to images/titles/{code}/{code}.jpg."""
     if not cover:

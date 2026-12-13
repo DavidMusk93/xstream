@@ -861,13 +861,17 @@ async def run(
                     cover_items, concurrency=COVER_DOWNLOAD_CONCURRENCY,
                     sem=cover_sem, fetcher=fetcher,
                 )
-                phase_a_covers[star.code] = set(cover_map.keys())
                 await _emit("covers", star=star.name, count=len(cover_items),
                             downloaded=len(cover_map))
 
                 sink = TitleSyncSink(star_id=star_id, star_code=star.code, star_name=star.name)
                 new_codes = {it.code for it in new_items}
                 batch_result = await sink.write_batch(sync_items, new_codes, cover_map)
+                # Only after the write succeeded: phase B treats "phase A
+                # fetched a cover" as "the row already has one", so publishing
+                # the set before the write let a failed phase A insert a
+                # coverless row in phase B.
+                phase_a_covers[star.code] = set(cover_map.keys())
             except Exception as e:
                 log.error(f"post-fetch failure for {star.name}: {e}")
                 failed.append({"name": star.name, "error": f"{type(e).__name__}: {e}"})

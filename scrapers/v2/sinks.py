@@ -73,6 +73,7 @@ class TitleSyncSink:
         skipped_bad_cover = 0
         skipped_no_cover = 0
         skips: dict[str, str] = {}  # code → first skip reason (for title_blacklist)
+        needs_cover: list[str] = []  # rows written without a fresh cover this round
         for item in items:
             # Never record titles without a usable magnet: they are unplayable
             # and only clutter the catalog. Candidates whose btih hash cannot
@@ -116,12 +117,15 @@ class TitleSyncSink:
                 skips.setdefault(item.code, "bad_cover")
                 cover_b64 = ""
                 cover_dims = None
-            if not cover_b64 and item.code in new_codes:
-                # New titles without a cover never enter the DB; the
-                # blacklist record stops future syncs from re-downloading it.
-                skipped_no_cover += 1
-                skips.setdefault(item.code, "no_cover")
-                continue
+            if not cover_b64:
+                # A title must never be served without a cover: /api/stars
+                # lists every playable row and the frontend then falls back to
+                # /api/cover/{code}, which 404s when there is no blob and no
+                # disk file (71 such rows on 2026-12-13 -> broken images).
+                # The old rule only covered `new_codes`, a snapshot taken before
+                # phase A wrote anything, so phase B could insert a coverless
+                # row for a code phase A had already claimed.
+                needs_cover.append(item.code)
             values.append({
                 "star_id": self.star_id,
                 "star_code": self.star_code,
@@ -144,6 +148,7 @@ class TitleSyncSink:
             })
 
         def _upsert(conn=None) -> dict[str, int]:
+            nonlocal skipped_no_cover
             managed = conn if conn is not None else db._conn()
             should_close = conn is None
             try:
@@ -174,6 +179,53 @@ class TitleSyncSink:
                             "skipped_bad_cover": skipped_bad_cover,
                             "skipped_no_cover": skipped_no_cover,
                         }
+                    if needs_cover:
+                        # A title must never be served without a cover:
+                        # /api/stars lists every playable row and the frontend
+                        # then requests /api/cover/{code}, which 404s when there
+                        # is neither a blob nor a disk file (71 coverless rows on
+                        # 2026-12-13 -> broken images). Rows written without a
+                        # fresh cover are only kept when one is already stored or
+                        # exported.
+                        have_blob = {
+                            code
+                            for (code,) in managed.execute(
+                                "SELECT t.code FROM title_covers c"
+                                " JOIN titles t ON t.id = c.title_id"
+                                " WHERE t.star_id = %s AND t.code = ANY(%s)",
+                                (self.star_id, needs_cover),
+                            ).fetchall()
+                        }
+                        coverless = {
+                            v["code"]
+                            for v in values
+                            if not v["cover_b64"]
+                            and v["code"] not in have_blob
+                            and not db._cover_on_disk(v["code"])
+                        }
+                        if coverless:
+                            values[:] = [v for v in values if v["code"] not in coverless]
+                            for code in coverless:
+                                skipped_no_cover += 1
+                                skips.setdefault(code, "no_cover")
+                        if not values:
+                            # Nothing left to write: record the skips so the
+                            # next sync does not re-download these covers
+                            # (12h retry window for cover reasons).
+                            db.record_blacklist_skips(
+                                managed, self.star_id, list(skips.items())
+                            )
+                            log.info(
+                                f"write_batch: {self.star_name}: all {len(items)} items"
+                                f" skipped (no_magnet={skipped_no_magnet},"
+                                f" no_cover={skipped_no_cover})"
+                            )
+                            return {
+                                "new": 0, "updated": 0,
+                                "skipped_no_magnet": skipped_no_magnet,
+                                "skipped_bad_cover": skipped_bad_cover,
+                                "skipped_no_cover": skipped_no_cover,
+                            }
                     # Preserve existing live magnet candidates when upserting so
                     # an ijav-only phase-A pass (or stale concurrent write) can
                     # never clobber an HD magnet already written by RSS/code

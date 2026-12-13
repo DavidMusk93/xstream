@@ -1339,7 +1339,7 @@ async def test_sink_keeps_only_at_least_1080p_candidates(sink_db):
             MagnetCandidate(magnet=fhd_mag, resolution="[FHD]", seed=1),
         ],
     )
-    await sink.write_batch([item], set(), {})
+    await sink.write_batch([item], set(), {"HDOK-001": _jpeg_b64(4, 2)})
     row = sink_db.execute(
         "SELECT resolution, magnet_hash, all_magnets FROM titles WHERE code = 'HDOK-001'"
     ).fetchone()
@@ -1448,24 +1448,45 @@ async def test_sink_tall_cover_on_existing_row_keeps_old_cover(sink_db):
 
 
 @pytest.mark.asyncio
-async def test_sink_skips_new_title_without_cover(sink_db):
-    """New titles without a cover are skipped; existing rows still write."""
+async def test_sink_requires_a_cover_for_every_row(sink_db):
+    """A row is never written (or updated) without a cover somewhere.
+
+    /api/stars lists every playable row and the frontend falls back to
+    /api/cover/{code}, which 404s without a blob or a disk file — 71 such
+    rows produced broken images on 2026-12-13. The old rule only checked
+    `new_codes`, so phase B could insert a coverless row for a code phase A
+    had already claimed.
+    """
     from scrapers.v2 import sinks
 
     sink_db.execute("INSERT INTO stars (id, name) VALUES (1, 'Star Q4')")
     sink_db.execute(
         "INSERT INTO titles (id, star_id, code, title) VALUES (1, 1, 'ABC-014', 'old')"
     )
+    # ABC-014 has a stored blob (cover already exported/stored).
+    sink_db.execute(
+        "INSERT INTO title_covers (title_id, cover_data) VALUES (1, 'EXISTING'::bytea)"
+    )
     sink = sinks.TitleSyncSink(star_id=1, star_code="ABC", star_name="Test")
-    new_item = _vi_item("ABC-015", "magnet:?xt=urn:btih:" + "ff" * 20)
-    old_item = _vi_item("ABC-014", "magnet:?xt=urn:btih:" + "ee" * 20)
-    result = await sink.write_batch([new_item, old_item], {"ABC-015"}, {})
+    new_item = _vi_item("ABC-015", "magnet:?xt=urn:btih:" + "ff" * 20)      # no cover anywhere
+    old_item = _vi_item("ABC-014", "magnet:?xt=urn:btih:" + "ee" * 20)      # blob exists
+    old_no_cover = _vi_item("ABC-018", "magnet:?xt=urn:btih:" + "dd" * 20)  # existing, no blob
+    sink_db.execute(
+        "INSERT INTO titles (id, star_id, code, title) VALUES (2, 1, 'ABC-018', 'old2')"
+    )
 
-    assert result["skipped_no_cover"] == 1
+    result = await sink.write_batch(
+        [new_item, old_item, old_no_cover], {"ABC-015"}, {}
+    )
+
     assert result["new"] == 0
-    assert result["updated"] == 1
-    rows = sink_db.execute("SELECT code, title FROM titles").fetchall()
-    assert [(r[0], r[1]) for r in rows] == [("ABC-014", old_item.title)]
+    assert result["updated"] == 1          # ABC-014 (has a blob) still updates
+    assert result["skipped_no_cover"] == 2  # ABC-015 + ABC-018 skipped
+    rows = sink_db.execute("SELECT code, title FROM titles ORDER BY code").fetchall()
+    assert [(r[0], r[1]) for r in rows] == [
+        ("ABC-014", old_item.title),
+        ("ABC-018", "old2"),  # untouched: no cover to keep serving
+    ]
 
 
 @pytest.mark.asyncio
