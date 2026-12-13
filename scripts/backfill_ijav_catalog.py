@@ -22,6 +22,8 @@ Usage:
   uv run python scripts/backfill_ijav_catalog.py --max-pages 40 --limit 200
 
 Safe to interrupt and re-run: known codes are skipped, writes are idempotent.
+`/api/stars` refreshes on its own (30 min TTL, or the next write that
+invalidates it); restart xstream-backend to prewarm the new payload at once.
 """
 
 from __future__ import annotations
