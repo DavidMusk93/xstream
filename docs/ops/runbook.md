@@ -127,6 +127,11 @@ ssh -N -L 5900:127.0.0.1:5900 root@<host>
 .venv/bin/python scripts/backfill_ijav_catalog.py --dry-run
 .venv/bin/python scripts/backfill_ijav_catalog.py --stars MIKR-138 --max-pages 40
 
+# Repair titles with no cover blob and no exported JPEG (they 404 through
+# /api/cover and show as broken images). Restart the backend afterwards.
+.venv/bin/python scripts/repair_missing_covers.py --dry-run
+.venv/bin/python scripts/repair_missing_covers.py
+
 # Fetch actor covers from DMM/FANZA CDN and base64-encode them
 ./fetch-covers.sh [config.json]
 ./b64-encode.sh [image-dir]
