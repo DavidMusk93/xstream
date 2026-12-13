@@ -624,7 +624,11 @@ class _StubFetcher:
         return False
 
     async def fetch(self, url: str) -> str:
-        outcome = self._behavior[url]
+        outcome = self._behavior.get(url)
+        if outcome is None:
+            # Pagination requests the same listing with ?sortby=created[&page=N];
+            # these stubs key their fixtures by the bare actress URL.
+            outcome = self._behavior[url.split("?")[0]]
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -638,7 +642,7 @@ async def _stub_db_write(func, *args, **kwargs):
     if name == "upsert_stars":
         return {s["code"]: 1 for s in args[0]}
     if name in ("load_all_title_codes", "load_title_codes_missing_metadata",
-                "load_title_codes_missing_cover"):
+                "load_title_codes_missing_cover", "load_blacklisted_codes"):
         return set()
     return [("CODE", "Star", 0)]  # _query_stats rows
 
@@ -802,7 +806,87 @@ async def test_fetch_star_page_uses_http():
 
     assert len(result) == 1
     assert result[0].code == "TEST-001"
-    mock_fetcher.fetch.assert_called_once_with("https://example.com/test")
+    # Newest-first ordering is requested on page 1; a page without a
+    # `page=2` link ends the walk (single-page actress).
+    mock_fetcher.fetch.assert_called_once_with(
+        "https://example.com/test?sortby=created"
+    )
+
+
+def _page(codes: list[str], next_page: int | None = None) -> str:
+    cards = "".join(
+        f'<div class="video-item"><a href="/movie/{c.lower()}-1">'
+        f'<img alt="{c} sample"/></a></div>'
+        for c in codes
+    )
+    more = f'<a href="?page={next_page}">next</a>' if next_page else ""
+    return f"<html><body>{cards}{more}</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_fetch_star_page_walks_paginated_listing(monkeypatch):
+    """The actress listing is paginated: every page contributes titles.
+
+    Regression: only page 1 was read (default order is arbitrary), so most of
+    an actress's catalog never reached sync.
+    """
+    monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
+    pages = {
+        "https://example.com/test?sortby=created": _page(["TEST-001", "TEST-002"], next_page=2),
+        "https://example.com/test?sortby=created&page=2": _page(["TEST-003"], next_page=3),
+        "https://example.com/test?sortby=created&page=3": _page(["TEST-004"]),
+    }
+    mock_fetcher = AsyncMock()
+
+    async def _fetch(url: str) -> str:
+        return pages[url]
+
+    mock_fetcher.fetch = AsyncMock(side_effect=_fetch)
+    star = StarConfig(name="Test Star", code="TEST-001", star_page_url="https://example.com/test")
+
+    result = await fetch_star_page(mock_fetcher, star, asyncio.Semaphore(1))
+
+    assert [it.code for it in result] == ["TEST-001", "TEST-002", "TEST-003", "TEST-004"]
+    assert mock_fetcher.fetch.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_fetch_star_page_stops_when_a_page_is_all_known(monkeypatch):
+    """Newest-first: once a page adds no unseen code, deeper pages are skipped."""
+    monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
+    pages = {
+        "https://example.com/test?sortby=created": _page(["TEST-001"], next_page=2),
+        "https://example.com/test?sortby=created&page=2": _page(["TEST-009"], next_page=3),
+        "https://example.com/test?sortby=created&page=3": _page(["TEST-010"]),
+    }
+    mock_fetcher = AsyncMock()
+    mock_fetcher.fetch = AsyncMock(side_effect=lambda url: pages[url])
+    star = StarConfig(name="Test Star", code="TEST-001", star_page_url="https://example.com/test")
+
+    result = await fetch_star_page(
+        mock_fetcher, star, asyncio.Semaphore(1), known_codes={"TEST-001", "TEST-009"}
+    )
+
+    assert [it.code for it in result] == ["TEST-001", "TEST-009"]
+    assert mock_fetcher.fetch.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_star_page_respects_max_pages(monkeypatch):
+    """A deep catalog is walked at most `max_pages` deep per run."""
+    monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
+    served = {"n": 0}
+
+    async def _fetch(url: str) -> str:
+        served["n"] += 1
+        return _page([f"TEST-9{served['n']}"], next_page=served["n"] + 1)
+
+    mock_fetcher = AsyncMock()
+    mock_fetcher.fetch = AsyncMock(side_effect=_fetch)
+    star = StarConfig(name="Test Star", code="TEST-001", star_page_url="https://example.com/test")
+
+    await fetch_star_page(mock_fetcher, star, asyncio.Semaphore(1), max_pages=2)
+    assert mock_fetcher.fetch.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -896,7 +980,7 @@ async def test_fetch_star_merges_ijav_and_rss(monkeypatch):
     mock_fetcher = AsyncMock()
 
     async def _fetch(url: str) -> str:
-        if url == ijav_url:
+        if url.startswith(ijav_url):
             return _FULL_PAGE
         return _rss(_item("TEST-002 Test Star rss only title"))
 
@@ -916,7 +1000,7 @@ async def test_fetch_star_degrades_to_rss_when_ijav_fails(monkeypatch):
     mock_fetcher = AsyncMock()
 
     async def _fetch(url: str) -> str:
-        if url == ijav_url:
+        if url.startswith(ijav_url):
             raise TimeoutError("ijav down")
         return _rss(_item("TEST-001 Test Star rss hit"))
 
@@ -962,7 +1046,7 @@ async def test_fetch_star_filters_multi_star_titles(monkeypatch):
     ijav_url = "https://example.com/test"
 
     async def _fetch(url: str) -> str:
-        if url == ijav_url:
+        if url.startswith(ijav_url):
             return _MULTI_STAR_PAGE
         return _EMPTY_RSS  # no usable items → RSS raises → ijav-only degraded
 
@@ -1519,10 +1603,34 @@ async def test_load_blacklisted_codes_respects_retry_window(sink_db):
     sink_db.execute("INSERT INTO stars (id, name) VALUES (1, 'Star BL3')")
     sink_db.execute(
         "INSERT INTO title_blacklist (star_id, code, reason, last_seen)"
-        " VALUES (1, 'FRESH-001', 'no_cover', now()),"
-        "        (1, 'STALE-001', 'no_cover', now() - interval '8 days')"
+        " VALUES (1, 'FRESH-001', 'no_magnet', now()),"
+        "        (1, 'STALE-001', 'no_magnet', now() - interval '8 days')"
     )
     assert db.load_blacklisted_codes() == {(1, "FRESH-001")}
+
+
+@pytest.mark.asyncio
+async def test_cover_blacklist_retries_within_hours_not_days(sink_db):
+    """A failed cover download must not hide a fresh release for a week.
+
+    no_cover/bad_cover get a short window: the fetch is retried a few hours
+    later, while the magnet/attribution reasons keep the 7-day window.
+    """
+    from core import db
+
+    sink_db.execute("INSERT INTO stars (id, name) VALUES (1, 'Star BL4')")
+    sink_db.execute(
+        "INSERT INTO title_blacklist (star_id, code, reason, last_seen)"
+        " VALUES (1, 'COVER-FRESH', 'no_cover', now() - interval '2 hours'),"
+        "        (1, 'COVER-STALE', 'no_cover', now() - interval '20 hours'),"
+        "        (1, 'NOMAG-FRESH', 'no_magnet', now() - interval '2 hours'),"
+        "        (1, 'BAD-FRESH', 'bad_cover', now() - interval '2 hours')"
+    )
+    visible = db.load_blacklisted_codes()
+    assert (1, "COVER-FRESH") in visible      # inside the 12h cover window
+    assert (1, "COVER-STALE") not in visible  # retried by the next sync
+    assert (1, "BAD-FRESH") in visible
+    assert (1, "NOMAG-FRESH") in visible      # magnet reasons keep 7 days
 
 
 # ── RSS negative cache: suppress stars with repeated empty results ────

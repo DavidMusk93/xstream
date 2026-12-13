@@ -101,6 +101,16 @@ SUKEBEI_RSS_URL = "https://sukebei.nyaa.si/?page=rss&q={q}&c=0_0&f=0&s=id&o=desc
 # zero items, and six of those in a row used to inflate the request interval.
 SUKEBEI_CANARY_QUERY = "SSIS"
 
+# ijavtorrent actress pages are paginated (`?page=N`, ~20-24 cards each) and the
+# default order is NOT newest-first, so a single page-1 read silently skipped
+# most of the catalog (measured 2026-12-13: 5016 ijav codes vs 1888 rows in the
+# DB across 83 stars — 63% invisible). `sortby=created` puts the newest
+# additions first, which makes an incremental walk possible: page 1 always holds
+# the fresh releases, and the walk stops as soon as a page adds no unknown code.
+IJAV_SORTBY_NEWEST = "sortby=created"
+IJAV_SYNC_MAX_PAGES = 3  # ~70 newest cards per star per run
+IJAV_DEEP_MAX_PAGES = 40  # scripts/backfill_ijav_catalog.py
+
 
 class IncompletePageError(Exception):
     """Page fetched with HTTP 200 but looks truncated (stream cut or partial card list)."""
@@ -400,54 +410,126 @@ async def _enrich_weak_magnets_by_code(
     return upgraded
 
 
+def ijav_page_url(base_url: str, page: int) -> str:
+    """Actress-page URL for one page, newest-first.
+
+    `sortby=created` is ijavtorrent's "Recently added" order. The default
+    order is arbitrary, so a page-1-only read missed most of the catalog and
+    could miss brand-new releases entirely.
+    """
+    sep = "&" if "?" in base_url else "?"
+    query = IJAV_SORTBY_NEWEST if page <= 1 else f"{IJAV_SORTBY_NEWEST}&page={page}"
+    return f"{base_url}{sep}{query}"
+
+
 async def fetch_star_page(
     fetcher: HttpxFetcher,
     star: StarConfig,
     semaphore: asyncio.Semaphore,
+    known_codes: set[str] | None = None,
+    max_pages: int | None = None,
 ) -> list[VideoItem]:
-    """Fetch a single star's ijavtorrent actress page (the primary source).
+    """Fetch a star's ijavtorrent actress listing (the primary source), paginated.
 
-    Retries up to MAX_FETCH_ATTEMPTS times when the page looks truncated
-    (no closing </html> tag) or parses to 0 cards (layout change / empty
-    page). There is deliberately no DB-count floor: since the 2026-08
-    catalog loss, ijavtorrent listings are legitimately sparse (no
-    pagination, e.g. JULIA 61 cards vs 201 in DB), so a low card count is
-    not proof of a truncated transfer — the sukebei supplement compensates
-    for catalog gaps.
+    ijav serves ~20-24 cards per page behind `?page=N`, so reading only the
+    first page silently hid most of every actress (2026-12-13: 5016 ijav codes
+    vs 1888 DB rows across 83 stars). Pages are walked newest-first
+    (`sortby=created`): page 1 carries the fresh releases, and the walk stops
+    as soon as a page contributes no code outside `known_codes` (or at
+    `max_pages`, or when a page is empty/unavailable).
 
-    Stars without a star_page_url (added before ijavtorrent recovered)
-    return [] and are served by the RSS supplement alone.
+    Page 1 keeps the strict contract: retries up to MAX_FETCH_ATTEMPTS on a
+    truncated/empty page and raises when all attempts fail, because an
+    unreachable primary source is an error. Later pages degrade gracefully —
+    a star that already yielded page 1 is never failed by page 5.
 
-    Raises on persistent failure: an unreachable or truncated page is an
-    error, not an empty title list. Callers must handle the exception
-    explicitly.
+    Stars without a star_page_url return [] semantics via the caller (this
+    raises IncompletePageError, which the hybrid/RSS paths already handle).
     """
     if not star.star_page_url:
         raise IncompletePageError("no ijavtorrent star_page_url configured")
 
-    last_err: Exception | None = None
-    for attempt in range(1, MAX_FETCH_ATTEMPTS + 1):
-        try:
-            async with semaphore:
-                html = await fetcher.fetch(star.star_page_url)
-        except Exception as e:
-            last_err = e
-            log.warning(f"ijav fetch failed (attempt {attempt}/{MAX_FETCH_ATTEMPTS}): {star.name}: {type(e).__name__}: {e}")
-        else:
-            if not html.rstrip().endswith("</html>"):
-                last_err = IncompletePageError("missing closing </html> tag")
-                log.warning(f"truncated page (attempt {attempt}/{MAX_FETCH_ATTEMPTS}): {star.name}: no </html>, len={len(html)}")
+    pages = max(1, max_pages or IJAV_SYNC_MAX_PAGES)
+    known = {c.upper() for c in (known_codes or ())}
+    collected: list[VideoItem] = []
+    seen: set[str] = set()
+
+    for page in range(1, pages + 1):
+        url = ijav_page_url(star.star_page_url, page)
+        page_items: list[VideoItem] = []
+        last_err: Exception | None = None
+        has_next = False
+        for attempt in range(1, MAX_FETCH_ATTEMPTS + 1):
+            try:
+                async with semaphore:
+                    html = await fetcher.fetch(url)
+            except Exception as e:
+                last_err = e
+                log.warning(
+                    f"ijav fetch failed (attempt {attempt}/{MAX_FETCH_ATTEMPTS}):"
+                    f" {star.name} p{page}: {type(e).__name__}: {e}"
+                )
             else:
-                items = _dedup(IJavTorrentExtractor().extract(html))
-                if items:
-                    log.info(f"{star.name}: ijav → {len(items)} titles")
-                    return items
-                last_err = IncompletePageError("page fetched but 0 titles parsed (layout change or empty page?)")
-                log.warning(f"empty page (attempt {attempt}/{MAX_FETCH_ATTEMPTS}): {star.name}: 0 titles parsed")
-        if attempt < MAX_FETCH_ATTEMPTS:
-            await asyncio.sleep(FETCH_RETRY_DELAYS[attempt - 1])
-    log.error(f"ijav fetch failed: {star.name}: {type(last_err).__name__}: {last_err}")
-    raise last_err
+                if not html.rstrip().endswith("</html>"):
+                    last_err = IncompletePageError("missing closing </html> tag")
+                    log.warning(
+                        f"truncated page (attempt {attempt}/{MAX_FETCH_ATTEMPTS}):"
+                        f" {star.name} p{page}: no </html>, len={len(html)}"
+                    )
+                else:
+                    # ijav links the next page as `?page=N(+1)`; no such link
+                    # means the listing is complete, so a single-page star
+                    # costs exactly one request.
+                    has_next = f"page={page + 1}" in html
+                    page_items = _dedup(IJavTorrentExtractor().extract(html))
+                    if page_items:
+                        break
+                    last_err = IncompletePageError(
+                        "page fetched but 0 titles parsed (layout change or empty page?)"
+                    )
+                    log.warning(
+                        f"empty page (attempt {attempt}/{MAX_FETCH_ATTEMPTS}):"
+                        f" {star.name} p{page}: 0 titles parsed"
+                    )
+            if attempt < MAX_FETCH_ATTEMPTS:
+                await asyncio.sleep(FETCH_RETRY_DELAYS[attempt - 1])
+
+        if not page_items:
+            if page == 1:
+                log.error(
+                    f"ijav fetch failed: {star.name}: {type(last_err).__name__}: {last_err}"
+                )
+                raise last_err if last_err is not None else IncompletePageError("empty actress page")
+            log.info(
+                f"{star.name}: ijav page {page} unavailable"
+                f" ({type(last_err).__name__ if last_err else 'empty'}); stopping pagination"
+            )
+            break
+
+        fresh = [it for it in page_items if it.code.upper() not in seen]
+        for it in fresh:
+            seen.add(it.code.upper())
+            collected.append(it)
+        if page == 1:
+            log.info(
+                f"{star.name}: ijav → {len(page_items)} titles (page 1,"
+                f" newest-first, up to {pages} page(s) walked)"
+            )
+        else:
+            log.info(
+                f"{star.name}: ijav page {page} → +{len(fresh)} titles"
+                f" ({len(collected)} total)"
+            )
+        if not has_next:
+            break
+        if page > 1 and not any(it.code.upper() not in known for it in fresh):
+            log.info(
+                f"{star.name}: ijav page {page} had no unseen codes; pagination complete"
+                f" ({len(collected)} titles across {page} pages)"
+            )
+            break
+
+    return collected
 
 
 def merge_sources(
@@ -553,6 +635,7 @@ async def fetch_star(
     ijav_sem: asyncio.Semaphore,
     rss_limiter: SukebeiRateLimiter,
     roster_names: list[str] | None = None,
+    known_codes: set[str] | None = None,
 ) -> list[VideoItem]:
     """Hybrid per-star fetch: ijavtorrent primary + sukebei RSS supplement.
 
@@ -566,7 +649,7 @@ async def fetch_star(
     """
     roster_names = roster_names or []
     ijav_res, rss_res = await asyncio.gather(
-        fetch_star_page(fetcher, star, ijav_sem),
+        fetch_star_page(fetcher, star, ijav_sem, known_codes=known_codes),
         fetch_star_rss(fetcher, star, rss_limiter),
         return_exceptions=True,
     )
@@ -682,6 +765,13 @@ async def run(
     missing_codes = await db_read(db.load_title_codes_missing_metadata)
     cover_missing = await db_read(db.load_title_codes_missing_cover)
     blacklisted = await db_read(db.load_blacklisted_codes)
+    # Pagination stop condition needs "codes this star already has" (plus the
+    # ones we never want back) rather than the flat (star_id, code) set.
+    known_by_star: dict[int, set[str]] = {}
+    for sid, code in existing_codes:
+        known_by_star.setdefault(sid, set()).add(code.upper())
+    for sid, code in blacklisted:
+        known_by_star.setdefault(sid, set()).add(code.upper())
     t1 = time.perf_counter()
     log.info(f"[timing] load existing codes: {(t1 - t0) * 1000:.1f}ms | count={len(existing_codes)} | missing={len(missing_codes)}")
 
@@ -715,9 +805,14 @@ async def run(
                 await _emit("fetch", star=star.name, done=fetched, total=len(stars),
                             ok=ok, titles=0)
                 return
+            star_id_for_fetch = star_id_map.get(star.code, -1)
             try:
                 items = _drop_hidden(
-                    await fetch_star_page(fetcher, star, ijav_sem), star, roster_names
+                    await fetch_star_page(
+                        fetcher, star, ijav_sem,
+                        known_codes=known_by_star.get(star_id_for_fetch, set()),
+                    ),
+                    star, roster_names,
                 )
                 # The actress page is authoritative, but keep the guard: a
                 # card that names only other actresses never belongs here.
@@ -1051,7 +1146,8 @@ async def sync_star(
         roster_names = []
     limiter = SukebeiRateLimiter()
     items = await fetch_star(
-        fetcher, star, asyncio.Semaphore(1), limiter, roster_names
+        fetcher, star, asyncio.Semaphore(1), limiter, roster_names,
+        known_codes={code for sid, code in existing_codes if sid == star_id},
     )
     blacklisted = await db_read(db.load_blacklisted_codes)
     items = _drop_blacklisted(items, star_id, blacklisted)
