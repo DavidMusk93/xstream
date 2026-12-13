@@ -63,3 +63,48 @@ def test_try_dmm_skips_now_printing_placeholder():
 def test_try_dmm_all_placeholder_returns_empty():
     fetcher = _FakeFetcher({})
     assert asyncio.run(_try_dmm(fetcher, "SIVR-490")) == ""
+
+
+# ── Cover fetch retry ─────────────────────────────────────────────────
+# A single failed cover download used to skip the (new) title and blacklist it
+# for 7 days — a transient CDN error hid a playable release for a week.
+# 2026-12-13: NAAC-015 / MBRBN-054 had a live cover and an [FHD] magnet and
+# were still skipped as no_cover.
+
+
+class _FlakyFetcher:
+    """First N fetches raise, then serve a valid JPEG."""
+
+    def __init__(self, failures: int):
+        self.failures = failures
+        self.calls = 0
+
+    async def fetch_bytes(self, url: str, **_kwargs):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise TimeoutError("cdn hiccup")
+        return _jpeg_bytes()
+
+
+def test_download_one_cover_retries_transient_failure(monkeypatch):
+    from scrapers.v2 import cover_utils
+
+    monkeypatch.setattr(cover_utils, "COVER_FETCH_BACKOFF", (0.0, 0.0))
+    fetcher = _FlakyFetcher(failures=2)
+
+    b64 = asyncio.run(
+        cover_utils._download_one_cover(fetcher, "", "https://img.test/1.jpg")
+    )
+
+    assert b64.startswith("data:image/jpeg;base64,")
+    assert fetcher.calls == 3  # two failures, third attempt succeeds
+
+
+def test_download_one_cover_gives_up_after_attempts(monkeypatch):
+    from scrapers.v2 import cover_utils
+
+    monkeypatch.setattr(cover_utils, "COVER_FETCH_BACKOFF", (0.0, 0.0))
+    fetcher = _FlakyFetcher(failures=99)
+
+    assert asyncio.run(cover_utils._download_one_cover(fetcher, "", "https://img.test/x.jpg")) == ""
+    assert fetcher.calls == cover_utils.COVER_FETCH_ATTEMPTS

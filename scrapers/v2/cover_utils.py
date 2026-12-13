@@ -11,7 +11,10 @@ import random
 import re
 import struct
 
+from core.logger import get_logger
 from scrapers.v2.fetchers import HttpxFetcher, USER_AGENTS
+
+log = get_logger("cover-utils")
 
 
 def parse_image_size(data: bytes) -> tuple[int, int]:
@@ -184,30 +187,51 @@ async def download_cover_b64(cover_url: str, code: str = "") -> str:
     return ""
 
 
+COVER_FETCH_ATTEMPTS = 3  # a missed cover used to blacklist the title for 7 days
+COVER_FETCH_BACKOFF = (0.5, 1.5)
+
+
 async def _download_one_cover(fetcher: HttpxFetcher, code: str, cover_url: str) -> str:
-    """Reuse fetcher client to download a single cover, return base64 data URI or empty"""
-    # 1. DMM CDN — physical and digital/VR id variants
-    if code:
-        b64 = await _try_dmm(fetcher, code)
-        if b64:
-            return b64
+    """Reuse fetcher client to download a single cover, return base64 data URI or empty.
 
-    # 2. Given URL
-    if cover_url:
-        try:
-            data = await fetcher.fetch_bytes(
-                cover_url,
-                headers={
-                    "User-Agent": random.choice(USER_AGENTS),
-                    "Referer": "https://ijavtorrent.com/",
-                },
-            )
-            if data and is_good_cover(data):
-                b64 = base64.b64encode(data).decode()
-                return f"data:{_guess_mime(data)};base64,{b64}"
-        except Exception:
-            pass
+    Retries the CDN fetch: the sink treats a missing cover on a *new* title as
+    "skip and blacklist for 7 days", so a single transient 5xx/timeout used to
+    hide a playable release for a week (2026-12-13: NAAC-015/MBRBN-054 had a
+    live cover + [FHD] magnet and were still skipped as no_cover).
+    """
+    last_err: Exception | None = None
+    for attempt in range(1, COVER_FETCH_ATTEMPTS + 1):
+        # 1. DMM CDN — physical and digital/VR id variants
+        if code:
+            try:
+                b64 = await _try_dmm(fetcher, code)
+            except Exception as exc:  # noqa: BLE001 - retried below
+                last_err = exc
+            else:
+                if b64:
+                    return b64
 
+        # 2. Given URL
+        if cover_url:
+            try:
+                data = await fetcher.fetch_bytes(
+                    cover_url,
+                    headers={
+                        "User-Agent": random.choice(USER_AGENTS),
+                        "Referer": "https://ijavtorrent.com/",
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001 - retried below
+                last_err = exc
+            else:
+                if data and is_good_cover(data):
+                    b64 = base64.b64encode(data).decode()
+                    return f"data:{_guess_mime(data)};base64,{b64}"
+
+        if attempt < COVER_FETCH_ATTEMPTS:
+            await asyncio.sleep(COVER_FETCH_BACKOFF[attempt - 1])
+    if last_err is not None and code:
+        log.debug(f"cover fetch failed for {code} after {COVER_FETCH_ATTEMPTS} attempts: {last_err}")
     return ""
 
 

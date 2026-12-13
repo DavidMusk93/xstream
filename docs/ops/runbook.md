@@ -121,6 +121,12 @@ ssh -N -L 5900:127.0.0.1:5900 root@<host>
 # Backfill only the WebP mirrors for covers already on disk (idempotent)
 .venv/bin/python scripts/export_covers.py --webp-only
 
+# Walk the deep ijavtorrent actress backlog that the 3-page sync walk
+# intentionally skips (paginated listings). --dry-run first; it is resumable,
+# respects the >=1080p/cover/attribution rules and writes through the sink.
+.venv/bin/python scripts/backfill_ijav_catalog.py --dry-run
+.venv/bin/python scripts/backfill_ijav_catalog.py --stars MIKR-138 --max-pages 40
+
 # Fetch actor covers from DMM/FANZA CDN and base64-encode them
 ./fetch-covers.sh [config.json]
 ./b64-encode.sh [image-dir]

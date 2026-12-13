@@ -343,7 +343,10 @@ def load_title_codes_missing_cover(conn=None) -> set[tuple[int, str]]:
 
 @trace_db
 def load_blacklisted_codes(
-    retry_days: int = 7, dead_retry_days: int = 30, conn=None
+    retry_days: int = 7,
+    dead_retry_days: int = 30,
+    cover_retry_hours: int = 12,
+    conn=None,
 ) -> set[tuple[int, str]]:
     """Load (star_id, code) pairs currently on the title blacklist.
 
@@ -352,10 +355,17 @@ def load_blacklisted_codes(
     if they are still rejected the sink re-records them and ``last_seen``
     refreshes, blacklisting them for another window.
 
-    Two reasons outlive that window:
+    Reasons with their own window:
 
     - ``dead_magnet`` (purged after a full liveness TTL): a swarm gone for a
       week is rarely back the next one — retry after ``dead_retry_days``.
+    - ``no_cover`` / ``bad_cover``: the cover fetch failed (CDN hiccup,
+      rate limit) or the source only served a vertical front cover. A 7-day
+      exclusion meant one transient failure hid a fresh, playable release for
+      a week (2026-12-13: NAAC-015 / MBRBN-054 had a live cover + [FHD]
+      magnet and stayed blacklisted as ``no_cover``), so covers retry after
+      ``cover_retry_hours``. Genuinely coverless titles simply re-fail and
+      refresh ``last_seen``; the cost is one cover attempt per window.
     - ``other_star`` (the work belongs to a different actress): the
       attribution never changes, so the entry is permanent. Re-adding the
       row would only make the next sync download its cover and drop it again.
@@ -368,10 +378,12 @@ def load_blacklisted_codes(
             WHERE reason = 'other_star'
                OR (reason = 'dead_magnet'
                    AND last_seen > now() - make_interval(days => %s))
-               OR (reason NOT IN ('dead_magnet', 'other_star')
+               OR (reason IN ('no_cover', 'bad_cover')
+                   AND last_seen > now() - make_interval(hours => %s))
+               OR (reason NOT IN ('dead_magnet', 'other_star', 'no_cover', 'bad_cover')
                    AND last_seen > now() - make_interval(days => %s))
             """,
-            (dead_retry_days, retry_days),
+            (dead_retry_days, cover_retry_hours, retry_days),
         ).fetchall()
         return set(rows)
     finally:
