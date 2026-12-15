@@ -3,9 +3,9 @@
     <div class="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-1 sm:gap-2">
       <div class="flex items-center gap-2 shrink-0">
         <slot name="leading">
-          <NuxtLink to="/" class="flex items-center gap-2.5 pl-1 pr-2 h-10 rounded-full pressable" aria-label="xstream home">
-            <img src="/logo-56.webp" alt="" class="w-7 h-7 rounded-[8px]" />
-            <span class="text-[19px] font-semibold text-foreground tracking-tight">xstream</span>
+          <NuxtLink to="/" class="flex items-center gap-2 pl-1 pr-1.5 sm:pr-2 h-10 rounded-full pressable" aria-label="xstream home">
+            <img src="/logo-56.webp" alt="" class="w-7 h-7 rounded-[8px] shrink-0" />
+            <span class="hidden sm:inline text-[19px] font-semibold text-foreground tracking-tight">xstream</span>
           </NuxtLink>
         </slot>
         <span

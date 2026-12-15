@@ -7,7 +7,7 @@
           <span class="transition-colors duration-500" :style="{ color: `rgb(${auraRgb})` }">{{ String((index ?? 0) + 1).padStart(2, '0') }}</span>
           <span class="tabular-nums">{{ star.titles?.length ?? 0 }} titles</span>
           <span v-if="starAura.careerYears" class="tabular-nums text-foreground-muted/80">{{ starAura.careerYears }}y</span>
-          <div ref="auraPopoverRoot" class="relative inline-flex items-center">
+          <div class="relative inline-flex items-center">
             <button
               type="button"
               data-aura-trigger
@@ -26,101 +26,125 @@
               <span v-if="auraTraitBrief" class="hidden sm:inline text-foreground-muted/75">{{ auraTraitBrief }}</span>
             </button>
 
-            <Transition name="pop">
-              <div
-                v-if="auraOpen"
-                class="popover absolute left-0 top-full mt-2 w-[300px] sm:w-[320px] p-4 z-40 origin-top-left font-sans tracking-normal text-left"
-              >
+            <Teleport to="body">
+              <Transition name="fade">
                 <div
-                  class="h-2 w-full rounded-full mb-3 transition-all duration-500"
-                  :style="{
-                    background: `linear-gradient(90deg, rgb(${auraRgb}), rgb(${auraDeepRgb}))`,
-                    boxShadow: `0 4px 16px -4px rgba(${auraRgb}, 0.55)`,
-                  }"
-                />
-                <div class="flex items-center justify-between gap-2">
-                  <p class="text-[13px] font-semibold text-foreground">{{ star.name }}</p>
-                  <button
-                    type="button"
-                    class="text-[12px] font-medium px-2.5 py-1 rounded-full bg-black/[0.05] text-foreground hover:bg-black/[0.09] transition"
-                    @click="editingProfile = !editingProfile"
+                  v-if="auraOpen"
+                  class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+                  @click.self="auraOpen = false"
+                >
+                  <div
+                    data-aura-sheet
+                    class="sheet-surface w-full sm:max-w-sm max-h-[82dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[24px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-sans tracking-normal text-left"
+                    role="dialog"
+                    aria-modal="true"
+                    :aria-label="`${star.name} palette & profile`"
                   >
-                    {{ editingProfile ? 'Done' : 'Edit' }}
-                  </button>
-                </div>
+                    <div
+                      class="h-2 w-full rounded-full mb-3.5 transition-all duration-500"
+                      :style="{
+                        background: `linear-gradient(90deg, rgb(${auraRgb}), rgb(${auraDeepRgb}))`,
+                        boxShadow: `0 4px 16px -4px rgba(${auraRgb}, 0.55)`,
+                      }"
+                    />
+                    <div class="flex items-center justify-between gap-2">
+                      <p class="text-[15px] font-bold text-foreground truncate">{{ star.name }}</p>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          class="text-[12px] font-medium px-2.5 py-1 rounded-full bg-black/[0.05] text-foreground hover:bg-black/[0.09] transition"
+                          @click="editingProfile = !editingProfile"
+                        >
+                          {{ editingProfile ? 'Done' : 'Edit' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-icon !w-8 !h-8"
+                          aria-label="Close palette"
+                          @click="auraOpen = false"
+                        >
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
 
-                <div v-if="!editingProfile" class="mt-3 space-y-3 text-[12px]">
-                  <!-- 16-palette one-click chromatic style selector -->
-                  <div>
-                    <div class="flex items-center justify-between mb-1.5">
-                      <span class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Palette</span>
-                      <button
-                        v-if="localProfile.style"
-                        type="button"
-                        class="text-[11px] text-foreground-muted hover:text-foreground transition-colors"
-                        @click="selectPalette(null)"
-                      >
-                        Reset Auto
+                    <div v-if="!editingProfile" class="mt-3.5 space-y-3 text-[12px]">
+                      <!-- 16-palette one-click chromatic style selector -->
+                      <div>
+                        <div class="flex items-center justify-between mb-1.5">
+                          <span class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Palette</span>
+                          <button
+                            v-if="localProfile.style"
+                            type="button"
+                            class="text-[11px] text-foreground-muted hover:text-foreground transition-colors"
+                            @click="selectPalette(null)"
+                          >
+                            Reset Auto
+                          </button>
+                        </div>
+                        <div class="grid grid-cols-8 gap-2">
+                          <button
+                            v-for="(p, pi) in STAR_PALETTES"
+                            :key="p.id"
+                            type="button"
+                            class="w-7 h-7 rounded-full transition-transform duration-200 ease-spring hover:scale-115 active:scale-95"
+                            :class="starAura.id === p.id ? 'ring-2 ring-offset-2 ring-foreground scale-110' : 'ring-1 ring-black/10'"
+                            :style="{ backgroundColor: p.swatch }"
+                            :aria-label="`Palette ${pi + 1}`"
+                            @click="selectPalette(p.id)"
+                          />
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-2 gap-2">
+                        <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
+                          <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Career</p>
+                          <p class="mt-0.5 font-medium text-foreground tabular-nums">
+                            {{ starAura.debutYear ? `${starAura.debutYear} · ${starAura.careerYears} yrs` : '—' }}
+                          </p>
+                        </div>
+                        <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
+                          <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Age</p>
+                          <p class="mt-0.5 font-medium text-foreground tabular-nums">
+                            {{ starAura.age ? `${starAura.age} (${localProfile.birth_year})` : 'Not set' }}
+                          </p>
+                        </div>
+                        <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
+                          <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Height</p>
+                          <p class="mt-0.5 font-medium text-foreground tabular-nums">
+                            {{ localProfile.height_cm ? `${localProfile.height_cm} cm` : 'Not set' }}
+                          </p>
+                        </div>
+                        <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
+                          <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Silhouette</p>
+                          <p class="mt-0.5 font-medium text-foreground tabular-nums truncate">
+                            {{ [localProfile.cup ? `${localProfile.cup} cup` : '', localProfile.measurements || ''].filter(Boolean).join(' · ') || 'Not set' }}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <form v-else class="mt-3.5 space-y-2.5 text-[12px]" @submit.prevent="saveProfile">
+                      <div class="grid grid-cols-2 gap-2">
+                        <input v-model.number="profileForm.birth_year" type="number" min="1970" max="2012" placeholder="Birth yr (e.g. 1999)" class="field !h-10 !px-3 !text-[14px] !rounded-xl" />
+                        <input v-model.number="profileForm.height_cm" type="number" min="135" max="200" placeholder="Height cm (e.g. 166)" class="field !h-10 !px-3 !text-[14px] !rounded-xl" />
+                      </div>
+                      <div class="grid grid-cols-2 gap-2">
+                        <input v-model="profileForm.cup" type="text" maxlength="2" placeholder="Cup (e.g. E)" class="field !h-10 !px-3 !text-[14px] !rounded-xl uppercase" />
+                        <input v-model.number="profileForm.debut_year" type="number" min="1998" max="2030" placeholder="Debut yr" class="field !h-10 !px-3 !text-[14px] !rounded-xl" />
+                      </div>
+                      <input v-model="profileForm.measurements" type="text" maxlength="48" placeholder="Measurements (e.g. B88 W58 H88)" class="field !h-10 !px-3 !text-[14px] !rounded-xl" />
+                      <button type="submit" class="btn btn-primary !h-10 w-full !text-[14px]" :disabled="savingProfile">
+                        {{ savingProfile ? 'Saving…' : 'Save & Tune Aura' }}
                       </button>
-                    </div>
-                    <div class="grid grid-cols-8 gap-1.5">
-                      <button
-                        v-for="(p, pi) in STAR_PALETTES"
-                        :key="p.id"
-                        type="button"
-                        class="w-6 h-6 rounded-full transition-transform duration-200 ease-spring hover:scale-115 active:scale-95"
-                        :class="starAura.id === p.id ? 'ring-2 ring-offset-2 ring-foreground scale-110' : 'ring-1 ring-black/10'"
-                        :style="{ backgroundColor: p.swatch }"
-                        :aria-label="`Palette ${pi + 1}`"
-                        @click="selectPalette(p.id)"
-                      />
-                    </div>
-                  </div>
-
-                  <div class="grid grid-cols-2 gap-2">
-                  <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
-                    <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Career</p>
-                    <p class="mt-0.5 font-medium text-foreground tabular-nums">
-                      {{ starAura.debutYear ? `${starAura.debutYear} · ${starAura.careerYears} yrs` : '—' }}
-                    </p>
-                  </div>
-                  <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
-                    <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Age</p>
-                    <p class="mt-0.5 font-medium text-foreground tabular-nums">
-                      {{ starAura.age ? `${starAura.age} (${localProfile.birth_year})` : 'Not set' }}
-                    </p>
-                  </div>
-                  <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
-                    <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Height</p>
-                    <p class="mt-0.5 font-medium text-foreground tabular-nums">
-                      {{ localProfile.height_cm ? `${localProfile.height_cm} cm` : 'Not set' }}
-                    </p>
-                  </div>
-                  <div class="rounded-xl bg-black/[0.03] px-2.5 py-2">
-                    <p class="text-[10px] uppercase tracking-wider text-foreground-muted/70">Silhouette</p>
-                    <p class="mt-0.5 font-medium text-foreground tabular-nums truncate">
-                      {{ [localProfile.cup ? `${localProfile.cup} cup` : '', localProfile.measurements || ''].filter(Boolean).join(' · ') || 'Not set' }}
-                    </p>
-                  </div>
+                    </form>
                   </div>
                 </div>
-
-                <form v-else class="mt-3 space-y-2 text-[12px]" @submit.prevent="saveProfile">
-                  <div class="grid grid-cols-2 gap-2">
-                    <input v-model.number="profileForm.birth_year" type="number" min="1970" max="2012" placeholder="Birth yr (e.g. 1999)" class="field !h-9 !px-3 !text-[12px] !rounded-xl" />
-                    <input v-model.number="profileForm.height_cm" type="number" min="135" max="200" placeholder="Height cm (e.g. 166)" class="field !h-9 !px-3 !text-[12px] !rounded-xl" />
-                  </div>
-                  <div class="grid grid-cols-2 gap-2">
-                    <input v-model="profileForm.cup" type="text" maxlength="2" placeholder="Cup (e.g. E)" class="field !h-9 !px-3 !text-[12px] !rounded-xl uppercase" />
-                    <input v-model.number="profileForm.debut_year" type="number" min="1998" max="2030" placeholder="Debut yr" class="field !h-9 !px-3 !text-[12px] !rounded-xl" />
-                  </div>
-                  <input v-model="profileForm.measurements" type="text" maxlength="48" placeholder="Measurements (e.g. B88 W58 H88)" class="field !h-9 !px-3 !text-[12px] !rounded-xl" />
-                  <button type="submit" class="btn btn-primary !h-9 w-full !text-[13px]" :disabled="savingProfile">
-                    {{ savingProfile ? 'Saving…' : 'Save & Tune Aura' }}
-                  </button>
-                </form>
-              </div>
-            </Transition>
+              </Transition>
+            </Teleport>
           </div>
           <a
             v-if="star.x?.handle && !star.x.posts?.length"
@@ -723,7 +747,6 @@ const auraTraitBrief = computed(() => {
 })
 
 const auraOpen = ref(false)
-const auraPopoverRoot = ref<HTMLElement | null>(null)
 const editingProfile = ref(false)
 const savingProfile = ref(false)
 const profileForm = reactive<StarProfile>({
@@ -733,8 +756,6 @@ const profileForm = reactive<StarProfile>({
   measurements: '',
   debut_year: null,
 })
-
-useDismiss(auraOpen, auraPopoverRoot)
 
 function toggleAuraPanel() {
   auraOpen.value = !auraOpen.value

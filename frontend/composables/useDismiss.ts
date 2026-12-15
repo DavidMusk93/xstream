@@ -9,7 +9,9 @@ import type { Ref } from 'vue'
 export function useDismiss(root: Ref<HTMLElement | null | undefined>, open: Ref<boolean>) {
   function onPointerDown(e: PointerEvent) {
     const el = root.value
-    if (el && !el.contains(e.target as Node)) open.value = false
+    if (el && typeof el.contains === 'function' && !el.contains(e.target as Node)) {
+      open.value = false
+    }
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape') open.value = false
