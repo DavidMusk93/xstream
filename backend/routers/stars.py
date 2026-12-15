@@ -530,6 +530,42 @@ async def add_star(request: AddStarRequest) -> AddStarResponse:
 
 # ── Delete Replay / Recycle Bin ─────────────────────────────────────
 
+
+def _disk_cover_url(code: str) -> str | None:
+    """Locally exported cover for a title code, best variant first.
+
+    Mid beats thumb beats the plain original; WebP beats JPEG. Returns the
+    browser path only when the file actually exists on disk, so a stored
+    or derived URL never points at a 404.
+    """
+    c_lower = code.lower()
+    base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
+    for fname in (
+        f"{c_lower}_mid.webp",
+        f"{c_lower}_mid.jpg",
+        f"{c_lower}_thumb.webp",
+        f"{c_lower}_thumb.jpg",
+        f"{c_lower}.jpg",
+        f"{c_lower}.webp",
+    ):
+        if os.path.isfile(os.path.join(base_dir, fname)):
+            return f"/images/titles/{c_lower}/{fname}"
+    return None
+
+
+def _parse_release_day(raw: str | None) -> datetime.date | None:
+    """Parse a work release date (MM/DD/YYYY from ijav cards, ISO tolerated)."""
+    if not raw:
+        return None
+    text = raw.strip()
+    for fmt in ("%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
 def _star_delete_snapshot(code: str) -> dict[str, Any]:
     """Capture profile, title count, and a representative cover before deletion."""
     conn = _db_conn()
@@ -544,27 +580,23 @@ def _star_delete_snapshot(code: str) -> dict[str, Any]:
             [code],
         ).fetchone()
         titles_count = int(cnt_row[0]) if cnt_row else 0
-        cover_row = conn.execute(
+        # Probe the newest few titles for an exported cover: the single
+        # newest title often has no exported variant on disk yet, which used
+        # to snapshot a null cover even when older titles had one.
+        cover_rows = conn.execute(
             """
             SELECT code FROM titles
             WHERE star_code = %s
             ORDER BY release_date_sort DESC NULLS LAST, id DESC
-            LIMIT 1
+            LIMIT 5
             """,
             [code],
-        ).fetchone()
+        ).fetchall()
         cover_url = None
-        if cover_row and cover_row[0]:
-            c_lower = str(cover_row[0]).lower()
-            base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
-            for fname in (
-                f"{c_lower}_mid.webp",
-                f"{c_lower}_mid.jpg",
-                f"{c_lower}_thumb.webp",
-                f"{c_lower}_thumb.jpg",
-            ):
-                if os.path.isfile(os.path.join(base_dir, fname)):
-                    cover_url = f"/images/titles/{c_lower}/{fname}"
+        for cover_row in cover_rows:
+            if cover_row and cover_row[0]:
+                cover_url = _disk_cover_url(str(cover_row[0]))
+                if cover_url:
                     break
         return {
             "profile": profile,
@@ -599,15 +631,24 @@ async def get_deleted_stars(
             item["code"] in active_codes
             or (bool(item["star_page_url"]) and item["star_page_url"] in active_urls)
         )
-        # Upgrade legacy _thumb URLs to _mid when present on disk for crisp large cards
-        c_url = item.get("cover_url") or ""
-        if c_url.endswith("_thumb.webp") or c_url.endswith("_thumb.jpg"):
-            c_lower = item["code"].lower()
-            base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
-            for fname in (f"{c_lower}_mid.webp", f"{c_lower}_mid.jpg"):
-                if os.path.isfile(os.path.join(base_dir, fname)):
-                    item["cover_url"] = f"/images/titles/{c_lower}/{fname}"
-                    break
+        # Cover repair: upgrade legacy _thumb URLs to _mid when present, and
+        # backfill missing covers from any locally exported variant of the
+        # representative code or its merged sibling codes. A stored URL whose
+        # file is gone becomes None so the UI shows its placeholder instead
+        # of a broken image.
+        sibling_codes = item.pop("sibling_codes", []) or []
+        best: str | None = None
+        for cand in [item["code"], *sibling_codes]:
+            url = _disk_cover_url(cand) if cand else None
+            if url and "_mid" in url:
+                best = url
+                break
+            best = best or url
+        stored = item.get("cover_url") or ""
+        if best:
+            item["cover_url"] = best
+        elif stored and not os.path.isfile(os.path.join(SCRIPT_DIR, stored.lstrip("/"))):
+            item["cover_url"] = None
     return {"items": items, "total": len(items)}
 
 
@@ -616,62 +657,92 @@ _DELETED_WORKS_TTL = 600.0
 
 
 @router.get("/deleted/{deleted_id}/works")
-async def get_deleted_star_works(deleted_id: int) -> dict[str, Any]:
-    """Fetch a deleted star's works preview so the user can browse her page before restoring."""
-    import urllib.parse
+async def get_deleted_star_works(
+    deleted_id: int,
+    refresh: bool = Query(False),
+) -> dict[str, Any]:
+    """Sync-pull a deleted star's newest ijav works for the restore decision.
+
+    Uses the sync pipeline's paginated newest-first fetch
+    (`fetch_star_page`, `sortby=created`, up to IJAV_SYNC_MAX_PAGES pages)
+    instead of a single arbitrary-order page 1, so titles added since the
+    deletion surface first and are flagged `is_new`. Magnets are picked with
+    the sync scoring and the >=1080p policy (same as search/sink); covers
+    prefer a locally exported file and otherwise go through the validated
+    `/api/search/cover` proxy (invalid-host URLs yield None, never a broken
+    image). `refresh=1` bypasses the 10-minute preview cache (the UI's
+    sync button); the walk stays bounded by the page cap and a serial
+    semaphore.
+    """
     from core.db.deleted_stars import get_deleted_star
 
     entry = await db_read(get_deleted_star, deleted_id)
     if not entry:
         raise HTTPException(status_code=404, detail="Deleted star record not found")
+    entry.pop("sibling_codes", None)
 
     url = (entry.get("star_page_url") or "").strip()
     if not url:
-        return {"star": entry, "works": []}
+        return {"star": entry, "works": [], "new_count": 0, "total": 0}
 
     now = time.monotonic()
     cached = _DELETED_WORKS_CACHE.get(url)
-    if cached and (now - cached[0]) < _DELETED_WORKS_TTL:
-        return {"star": entry, "works": cached[1]}
+    if cached and not refresh and (now - cached[0]) < _DELETED_WORKS_TTL:
+        works = cached[1]
+        return {
+            "star": entry,
+            "works": works,
+            "new_count": sum(1 for w in works if w.get("is_new")),
+            "total": len(works),
+        }
 
-    from scrapers.v2.extractors import IJavTorrentExtractor
+    # Deferred: search.py imports this module (circular at module load).
+    from backend.routers.search import proxied_cover
     from scrapers.v2.fetchers import HttpxFetcher
     from scrapers.v2.filters import hidden_reason
+    from scrapers.v2.schemas import StarConfig
+    from scrapers.v2.sinks import TitleSyncSink
+    from scrapers.v2.tasks.sync_titles import IJAV_SYNC_MAX_PAGES, fetch_star_page
 
+    star_cfg = StarConfig(
+        name=entry.get("name") or url,
+        code=entry.get("code") or "",
+        handle=entry.get("handle") or "",
+        jp=entry.get("jp") or "",
+        star_page_url=url,
+    )
     try:
-        async with HttpxFetcher() as fetcher:
-            html = await fetcher.fetch(url)
+        async with HttpxFetcher(timeout=30.0) as fetcher:
+            raw_items = await fetch_star_page(
+                fetcher,
+                star_cfg,
+                asyncio.Semaphore(1),
+                known_codes=None,
+                max_pages=IJAV_SYNC_MAX_PAGES,
+            )
     except Exception as exc:
         log.warning(f"get_deleted_star_works: failed to fetch {url}: {exc}")
         raise HTTPException(status_code=502, detail="Failed to fetch actress page")
 
-    extractor = IJavTorrentExtractor()
-    raw_items = extractor.extract(html)
     star_name = entry.get("name") or ""
     items = [it for it in raw_items if not hidden_reason(it, [star_name], [])] or raw_items
+    deleted_on = _parse_release_day((entry.get("deleted_at") or "")[:10])
 
     works: list[dict[str, Any]] = []
-    for it in items[:40]:
-        c_lower = it.code.lower()
-        base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
-        cover: str | None = None
-        for fname in (
-            f"{c_lower}_mid.webp",
-            f"{c_lower}_mid.jpg",
-            f"{c_lower}_thumb.webp",
-            f"{c_lower}_thumb.jpg",
-        ):
-            if os.path.isfile(os.path.join(base_dir, fname)):
-                cover = f"/images/titles/{c_lower}/{fname}"
-                break
-        if not cover and it.cover_url:
-            cover = f"/api/search/cover?u={urllib.parse.quote(it.cover_url, safe='')}"
+    for it in items:
+        cover = _disk_cover_url(it.code) or proxied_cover(it.cover_url)
 
         best_magnet = ""
         best_res = ""
         if it.magnets:
-            best_magnet = it.magnets[0].magnet or ""
-            best_res = it.magnets[0].resolution or ""
+            scored = sorted(
+                it.magnets, key=lambda m: TitleSyncSink._score_magnet(m), reverse=True
+            )
+            eligible = [m for m in scored if TitleSyncSink._meets_min(m)]
+            best = (eligible or scored)[0]
+            best_magnet = best.magnet or ""
+            best_res = best.resolution or ""
+        released_on = _parse_release_day(it.release_date)
         works.append({
             "code": it.code,
             "title": it.title or "",
@@ -679,6 +750,9 @@ async def get_deleted_star_works(deleted_id: int) -> dict[str, Any]:
             "cover_url": cover,
             "magnet": best_magnet,
             "resolution": best_res,
+            "is_new": bool(
+                deleted_on and released_on and released_on > deleted_on
+            ),
         })
 
     _DELETED_WORKS_CACHE[url] = (now, works)
@@ -686,7 +760,12 @@ async def get_deleted_star_works(deleted_id: int) -> dict[str, Any]:
         oldest = min(_DELETED_WORKS_CACHE, key=lambda k: _DELETED_WORKS_CACHE[k][0])
         _DELETED_WORKS_CACHE.pop(oldest, None)
 
-    return {"star": entry, "works": works}
+    return {
+        "star": entry,
+        "works": works,
+        "new_count": sum(1 for w in works if w["is_new"]),
+        "total": len(works),
+    }
 
 
 @router.post("/deleted/{deleted_id}/restore")

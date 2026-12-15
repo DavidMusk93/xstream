@@ -46,6 +46,9 @@ def _row_to_dict(r: tuple[Any, ...]) -> dict[str, Any]:
         "deleted_at": _iso_utc(r[9]),
         "restored_at": _iso_utc(r[10]),
         "delete_count": 1,
+        # Codes of merged-away sibling rows (same actress, older deletions);
+        # the router probes these for a locally exported cover and pops it.
+        "sibling_codes": [],
     }
 
 
@@ -121,6 +124,7 @@ def list_deleted_stars(
                 # Rows are ordered newest-first; keep newest id/code/deleted_at/restored_at,
                 # and backfill any richer metadata from older records.
                 existing["delete_count"] += 1
+                existing["sibling_codes"].append(item["code"])
                 if not existing["star_page_url"] and item["star_page_url"]:
                     existing["star_page_url"] = item["star_page_url"]
                 if not existing["cover_url"] and item["cover_url"]:
