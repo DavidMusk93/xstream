@@ -1,4 +1,4 @@
-"""core/db/deleted_stars.py — Persistence for deleted star replay & restore."""
+"""core/db/deleted_stars.py — Persistence & actress deduplication for deleted star replay."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from psycopg.types.json import Jsonb
+
+from scrapers.v2.extractors import normalize_actress_url
 
 from .connection import _conn
 
@@ -17,6 +19,34 @@ def _iso_utc(val: Any) -> str | None:
         dt = val if val.tzinfo else val.replace(tzinfo=timezone.utc)
         return dt.isoformat().replace("+00:00", "Z")
     return str(val)
+
+
+def canonical_actress_key(star_page_url: str | None, name: str | None, code: str | None) -> str:
+    """Stable identity for an actress across different representative title codes."""
+    parsed = normalize_actress_url(star_page_url or "")
+    if parsed:
+        return f"id:{parsed[2]}"
+    norm_name = (name or "").strip().lower()
+    if norm_name:
+        return f"name:{norm_name}"
+    return f"code:{(code or '').strip().upper()}"
+
+
+def _row_to_dict(r: tuple[Any, ...]) -> dict[str, Any]:
+    return {
+        "id": r[0],
+        "code": r[1],
+        "name": r[2],
+        "jp": r[3] or "",
+        "handle": r[4] or "",
+        "star_page_url": r[5] or "",
+        "profile": r[6] if isinstance(r[6], dict) else None,
+        "titles_count": int(r[7] or 0),
+        "cover_url": r[8],
+        "deleted_at": _iso_utc(r[9]),
+        "restored_at": _iso_utc(r[10]),
+        "delete_count": 1,
+    }
 
 
 def record_deleted_star(
@@ -66,47 +96,59 @@ def list_deleted_stars(
     query: str = "",
     include_restored: bool = True,
 ) -> list[dict[str, Any]]:
-    """Return deleted star history ordered newest-first."""
+    """Return deleted star history deduplicated & merged by actress identity, newest-first."""
     conn = _conn()
     try:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if not include_restored:
-            clauses.append("restored_at IS NULL")
-        q = query.strip()
-        if q:
-            like = f"%{q}%"
-            clauses.append("(name ILIKE %s OR jp ILIKE %s OR code ILIKE %s OR handle ILIKE %s)")
-            params.extend([like, like, like, like])
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        params.append(max(1, min(int(limit), 500)))
         rows = conn.execute(
-            f"""
+            """
             SELECT id, code, name, jp, handle, star_page_url, profile,
                    titles_count, cover_url, deleted_at, restored_at
             FROM deleted_stars
-            {where}
             ORDER BY deleted_at DESC, id DESC
-            LIMIT %s
-            """,
-            params,
+            """
         ).fetchall()
-        return [
-            {
-                "id": r[0],
-                "code": r[1],
-                "name": r[2],
-                "jp": r[3] or "",
-                "handle": r[4] or "",
-                "star_page_url": r[5] or "",
-                "profile": r[6] if isinstance(r[6], dict) else None,
-                "titles_count": int(r[7] or 0),
-                "cover_url": r[8],
-                "deleted_at": _iso_utc(r[9]),
-                "restored_at": _iso_utc(r[10]),
-            }
-            for r in rows
-        ]
+
+        merged: list[dict[str, Any]] = []
+        by_key: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            item = _row_to_dict(r)
+            key = canonical_actress_key(item["star_page_url"], item["name"], item["code"])
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = item
+                merged.append(item)
+            else:
+                # Rows are ordered newest-first; keep newest id/code/deleted_at/restored_at,
+                # and backfill any richer metadata from older records.
+                existing["delete_count"] += 1
+                if not existing["star_page_url"] and item["star_page_url"]:
+                    existing["star_page_url"] = item["star_page_url"]
+                if not existing["cover_url"] and item["cover_url"]:
+                    existing["cover_url"] = item["cover_url"]
+                if not existing["profile"] and item["profile"]:
+                    existing["profile"] = item["profile"]
+                if not existing["jp"] and item["jp"]:
+                    existing["jp"] = item["jp"]
+                if item["titles_count"] > existing["titles_count"]:
+                    existing["titles_count"] = item["titles_count"]
+
+        q = query.strip().lower()
+        out: list[dict[str, Any]] = []
+        cap = max(1, min(int(limit), 500))
+        for item in merged:
+            if not include_restored and item["restored_at"] is not None:
+                continue
+            if q and not (
+                q in item["name"].lower()
+                or q in item["jp"].lower()
+                or q in item["code"].lower()
+                or q in item["handle"].lower()
+            ):
+                continue
+            out.append(item)
+            if len(out) >= cap:
+                break
+        return out
     finally:
         conn.close()
 
@@ -126,30 +168,38 @@ def get_deleted_star(deleted_id: int) -> dict[str, Any] | None:
         ).fetchone()
         if not r:
             return None
-        return {
-            "id": r[0],
-            "code": r[1],
-            "name": r[2],
-            "jp": r[3] or "",
-            "handle": r[4] or "",
-            "star_page_url": r[5] or "",
-            "profile": r[6] if isinstance(r[6], dict) else None,
-            "titles_count": int(r[7] or 0),
-            "cover_url": r[8],
-            "deleted_at": _iso_utc(r[9]),
-            "restored_at": _iso_utc(r[10]),
-        }
+        return _row_to_dict(r)
     finally:
         conn.close()
 
 
+def _sibling_ids_for(conn, deleted_id: int) -> list[int]:
+    """Return all deleted_stars row ids sharing the same canonical actress identity."""
+    row = conn.execute(
+        "SELECT code, name, star_page_url FROM deleted_stars WHERE id = %s",
+        [deleted_id],
+    ).fetchone()
+    if not row:
+        return []
+    target_key = canonical_actress_key(row[2], row[1], row[0])
+    all_rows = conn.execute("SELECT id, code, name, star_page_url FROM deleted_stars").fetchall()
+    return [
+        int(r[0])
+        for r in all_rows
+        if canonical_actress_key(r[3], r[2], r[1]) == target_key
+    ]
+
+
 def mark_deleted_star_restored(deleted_id: int) -> bool:
-    """Mark a deleted_stars record as restored."""
+    """Mark a deleted_stars record (and any merged duplicates of the same actress) as restored."""
     conn = _conn()
     try:
+        ids = _sibling_ids_for(conn, deleted_id)
+        if not ids:
+            return False
         cur = conn.execute(
-            "UPDATE deleted_stars SET restored_at = CURRENT_TIMESTAMP WHERE id = %s",
-            [deleted_id],
+            "UPDATE deleted_stars SET restored_at = CURRENT_TIMESTAMP WHERE id = ANY(%s)",
+            [ids],
         )
         return cur.rowcount > 0
     finally:
@@ -157,10 +207,13 @@ def mark_deleted_star_restored(deleted_id: int) -> bool:
 
 
 def purge_deleted_star_entry(deleted_id: int) -> bool:
-    """Remove a history entry from deleted_stars."""
+    """Remove a history entry (and any merged duplicates of the same actress) from deleted_stars."""
     conn = _conn()
     try:
-        cur = conn.execute("DELETE FROM deleted_stars WHERE id = %s", [deleted_id])
+        ids = _sibling_ids_for(conn, deleted_id)
+        if not ids:
+            return False
+        cur = conn.execute("DELETE FROM deleted_stars WHERE id = ANY(%s)", [ids])
         return cur.rowcount > 0
     finally:
         conn.close()

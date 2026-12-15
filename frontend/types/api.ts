@@ -254,6 +254,7 @@ export interface DeletedStarItem {
   deleted_at: string | null
   restored_at: string | null
   already_followed?: boolean
+  delete_count?: number
 }
 
 export interface DeletedStarWork {

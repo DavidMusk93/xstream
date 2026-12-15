@@ -14,21 +14,21 @@
           aria-modal="true"
           aria-label="Deleted stars replay"
         >
-          <!-- Top Bar -->
+          <!-- Top Bar (icon-first, zero redundant buttons) -->
           <div class="px-4 sm:px-5 pt-3.5 pb-3 bg-white/95 border-b border-black/[0.06] flex items-center justify-between gap-2 shrink-0">
             <div class="flex items-center gap-2 min-w-0">
               <button
                 v-if="selectedStar"
                 type="button"
                 data-replay-back
-                class="inline-flex items-center gap-1 h-9 pl-2 pr-3 rounded-full bg-black/[0.06] hover:bg-black/[0.1] active:scale-[0.94] text-[13px] font-semibold text-foreground transition shrink-0"
+                class="btn-icon !w-9 !h-9 bg-black/[0.05] text-foreground shrink-0"
+                title="Back to list"
                 aria-label="Back to replay list"
                 @click="exitDetail"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="15 18 9 12 15 6" />
                 </svg>
-                <span>List</span>
               </button>
               <div class="min-w-0">
                 <h2 class="text-[17px] sm:text-[19px] font-bold text-foreground leading-tight truncate">
@@ -41,7 +41,7 @@
                     <span v-if="selectedStar.deleted_at"> · {{ fmtWhen(selectedStar.deleted_at) }}</span>
                   </template>
                   <template v-else>
-                    {{ filteredItems.length }} record{{ filteredItems.length === 1 ? '' : 's' }} · tap any star to browse
+                    {{ filteredItems.length }} star{{ filteredItems.length === 1 ? '' : 's' }}
                   </template>
                 </p>
               </div>
@@ -51,23 +51,34 @@
               <button
                 v-if="selectedStar && !selectedStar.already_followed && selectedStar.star_page_url"
                 type="button"
-                class="btn btn-sm btn-primary !h-9 !px-3.5 !text-[13px]"
+                class="btn-icon !w-9 !h-9 bg-accent text-white hover:bg-accent-hover"
+                title="Restore star"
+                aria-label="Restore star"
                 :disabled="restoringId === selectedStar.id"
                 @click="onRestore(selectedStar)"
               >
-                {{ restoringId === selectedStar.id ? 'Restoring…' : 'Restore' }}
+                <span v-if="restoringId === selectedStar.id" class="spinner w-4 h-4" />
+                <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
               </button>
               <button
                 v-else-if="selectedStar && selectedStar.already_followed"
                 type="button"
-                class="btn btn-sm btn-secondary !h-9 !px-3 !text-[12px]"
+                class="btn-icon !w-9 !h-9 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20"
+                title="Open in library"
+                aria-label="Open in library"
                 @click="jumpToLibrary(selectedStar.code)"
               >
-                In Library
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
               </button>
               <button
                 type="button"
                 class="btn-icon !w-9 !h-9 bg-black/[0.04]"
+                title="Close"
                 aria-label="Close"
                 @click="close"
               >
@@ -105,11 +116,16 @@
               />
               <button
                 type="button"
-                class="btn btn-sm !h-10 !rounded-xl"
-                :class="hideRestored ? 'btn-dark' : 'btn-secondary'"
+                class="btn-icon !w-10 !h-10 !rounded-xl"
+                :class="hideRestored ? 'bg-foreground text-white hover:bg-black' : 'bg-black/[0.05] text-foreground'"
+                :title="hideRestored ? 'Showing unrestored only (tap for all)' : 'Showing all records (tap to hide restored)'"
+                :aria-label="hideRestored ? 'Show all records' : 'Show unrestored only'"
+                :aria-pressed="hideRestored"
                 @click="hideRestored = !hideRestored"
               >
-                {{ hideRestored ? 'Unrestored' : 'All' }}
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+                </svg>
               </button>
             </div>
 
@@ -161,23 +177,27 @@
                       {{ String(idx + 1).padStart(2, '0') }}
                     </span>
                     <span
-                      v-if="item.already_followed || item.restored_at"
-                      class="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/90 text-white"
-                    >Restored</span>
+                      v-if="(item.delete_count ?? 1) > 1"
+                      class="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-black/55 text-white/90"
+                    >×{{ item.delete_count }}</span>
                     <span
-                      class="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-black/60 text-white"
+                      v-if="item.already_followed || item.restored_at"
+                      class="absolute top-2.5 right-2.5 w-6 h-6 rounded-full bg-emerald-500/90 text-white flex items-center justify-center"
+                      title="Restored"
                     >
-                      {{ item.already_followed ? 'Open Shelf ›' : 'Browse Works ›' }}
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12" />
+                      </svg>
                     </span>
                   </div>
 
-                  <!-- Editorial footer -->
+                  <!-- Editorial footer (icon-only actions) -->
                   <div class="p-3.5 flex items-center justify-between gap-2">
                     <div class="min-w-0 flex-1 cursor-pointer" @click="onCardTap(item)">
                       <p class="text-[15px] font-bold text-foreground truncate">{{ item.name }}</p>
                       <p class="mt-0.5 text-[12px] text-foreground-muted tabular-nums truncate">
                         <span>{{ item.code }}</span>
-                        <span v-if="item.titles_count"> · {{ item.titles_count }} titles</span>
+                        <span v-if="item.titles_count"> · {{ item.titles_count }}</span>
                         <span v-if="item.deleted_at"> · {{ fmtWhen(item.deleted_at) }}</span>
                       </p>
                     </div>
@@ -186,22 +206,28 @@
                       <button
                         v-if="!item.already_followed && item.star_page_url"
                         type="button"
-                        class="btn btn-sm btn-primary !h-8 !px-3 !text-[12px]"
+                        class="btn-icon !w-9 !h-9 bg-accent/10 text-accent hover:bg-accent hover:text-white"
+                        title="Restore star"
+                        aria-label="Restore star"
                         :disabled="restoringId === item.id"
                         @click.stop="onRestore(item)"
                       >
-                        {{ restoringId === item.id ? '…' : 'Restore' }}
+                        <span v-if="restoringId === item.id" class="spinner w-4 h-4" />
+                        <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                          <path d="M3 3v5h5" />
+                        </svg>
                       </button>
                       <button
                         type="button"
-                        class="btn-icon !w-8 !h-8 text-foreground-muted hover:text-danger"
+                        class="btn-icon !w-9 !h-9 text-foreground-muted hover:text-danger hover:bg-danger/10"
                         title="Remove from history"
                         aria-label="Remove from history"
                         @click.stop="onDismiss(item)"
                       >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                          <line x1="18" y1="6" x2="6" y2="18" />
-                          <line x1="6" y1="6" x2="18" y2="18" />
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                         </svg>
                       </button>
                     </div>
@@ -359,16 +385,6 @@
                     @click="playWork(activeWork)"
                   >
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" class="ml-0.5"><path d="M7 4.5v15l12.5-7.5z" /></svg>
-                  </button>
-
-                  <button
-                    v-if="!selectedStar.already_followed && selectedStar.star_page_url"
-                    type="button"
-                    class="btn btn-primary ml-auto !h-11 !px-5 !text-[14px]"
-                    :disabled="restoringId === selectedStar.id"
-                    @click="onRestore(selectedStar)"
-                  >
-                    {{ restoringId === selectedStar.id ? 'Restoring…' : 'Restore Star' }}
                   </button>
                 </div>
               </div>

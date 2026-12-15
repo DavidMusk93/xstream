@@ -104,3 +104,33 @@ async def test_restore_deleted_star_builds_valid_add_star_request(pg_test_db, mo
     entry = get_deleted_star(did)
     assert entry is not None and entry["restored_at"] is not None
     purge_deleted_star_entry(did)
+
+
+def test_deleted_stars_deduplicates_and_merges_same_actress(pg_test_db):
+    """Same actress deleted twice under different codes merges into one entry."""
+    id1 = record_deleted_star(
+        code="DUP-001",
+        name="Merge Actress",
+        star_page_url="https://ijavtorrent.com/actress/merge-actress-77777",
+        titles_count=20,
+        cover_url="/images/titles/dup-001/dup-001_mid.webp",
+    )
+    id2 = record_deleted_star(
+        code="DUP-002",
+        name="Merge Actress",
+        star_page_url="https://ijavtorrent.com/actress/merge-actress-77777/",
+        titles_count=8,
+        cover_url=None,
+    )
+    items = list_deleted_stars(query="Merge Actress")
+    assert len(items) == 1
+    merged = items[0]
+    assert merged["id"] == id2
+    assert merged["delete_count"] == 2
+    assert merged["titles_count"] == 20
+    assert merged["cover_url"] == "/images/titles/dup-001/dup-001_mid.webp"
+
+    # Purging the merged entry removes both underlying rows
+    assert purge_deleted_star_entry(id2) is True
+    assert get_deleted_star(id1) is None
+    assert get_deleted_star(id2) is None
