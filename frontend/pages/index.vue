@@ -157,7 +157,12 @@
     </main>
 
     <AddStarSheet v-model:open="addOpen" :stars="displayStars" @jump="(code) => revealStar(code, true)" @added="onStarAdded" />
-    <DeletedStarsSheet v-model:open="deletedSheetOpen" @restored="onStarRestored" />
+    <DeletedStarsSheet
+      v-model:open="deletedSheetOpen"
+      @restored="onStarRestored"
+      @jump="(code) => revealStar(code, true)"
+      @play="openVideo"
+    />
     <Transition name="fade">
       <div
         v-if="undoDeleteBanner"

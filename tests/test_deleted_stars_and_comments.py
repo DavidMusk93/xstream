@@ -52,6 +52,7 @@ def test_deleted_stars_lifecycle(pg_test_db):
 
 def test_title_comments_lifecycle(pg_test_db):
     """Adding, listing, batch-fetching, and deleting title danmaku comments."""
+    pg_test_db.execute("DELETE FROM title_comments WHERE code = 'ABC-123'")
     c1 = add_comment(code="abc-123", star_code="star-1", content="Great cinematography", color="#FFFFFF")
     c2 = add_comment(code="ABC-123", star_code="STAR-1", content="Top pick!", color="#FF6B8A")
     assert c1["code"] == "ABC-123"

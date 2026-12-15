@@ -557,10 +557,15 @@ def _star_delete_snapshot(code: str) -> dict[str, Any]:
         if cover_row and cover_row[0]:
             c_lower = str(cover_row[0]).lower()
             base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
-            if os.path.isfile(os.path.join(base_dir, f"{c_lower}_thumb.webp")):
-                cover_url = f"/images/titles/{c_lower}/{c_lower}_thumb.webp"
-            elif os.path.isfile(os.path.join(base_dir, f"{c_lower}_thumb.jpg")):
-                cover_url = f"/images/titles/{c_lower}/{c_lower}_thumb.jpg"
+            for fname in (
+                f"{c_lower}_mid.webp",
+                f"{c_lower}_mid.jpg",
+                f"{c_lower}_thumb.webp",
+                f"{c_lower}_thumb.jpg",
+            ):
+                if os.path.isfile(os.path.join(base_dir, fname)):
+                    cover_url = f"/images/titles/{c_lower}/{fname}"
+                    break
         return {
             "profile": profile,
             "titles_count": titles_count,
@@ -594,7 +599,94 @@ async def get_deleted_stars(
             item["code"] in active_codes
             or (bool(item["star_page_url"]) and item["star_page_url"] in active_urls)
         )
+        # Upgrade legacy _thumb URLs to _mid when present on disk for crisp large cards
+        c_url = item.get("cover_url") or ""
+        if c_url.endswith("_thumb.webp") or c_url.endswith("_thumb.jpg"):
+            c_lower = item["code"].lower()
+            base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
+            for fname in (f"{c_lower}_mid.webp", f"{c_lower}_mid.jpg"):
+                if os.path.isfile(os.path.join(base_dir, fname)):
+                    item["cover_url"] = f"/images/titles/{c_lower}/{fname}"
+                    break
     return {"items": items, "total": len(items)}
+
+
+_DELETED_WORKS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_DELETED_WORKS_TTL = 600.0
+
+
+@router.get("/deleted/{deleted_id}/works")
+async def get_deleted_star_works(deleted_id: int) -> dict[str, Any]:
+    """Fetch a deleted star's works preview so the user can browse her page before restoring."""
+    import urllib.parse
+    from core.db.deleted_stars import get_deleted_star
+
+    entry = await db_read(get_deleted_star, deleted_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Deleted star record not found")
+
+    url = (entry.get("star_page_url") or "").strip()
+    if not url:
+        return {"star": entry, "works": []}
+
+    now = time.monotonic()
+    cached = _DELETED_WORKS_CACHE.get(url)
+    if cached and (now - cached[0]) < _DELETED_WORKS_TTL:
+        return {"star": entry, "works": cached[1]}
+
+    from scrapers.v2.extractors import IJavTorrentExtractor
+    from scrapers.v2.fetchers import HttpxFetcher
+    from scrapers.v2.filters import hidden_reason
+
+    try:
+        async with HttpxFetcher() as fetcher:
+            html = await fetcher.fetch(url)
+    except Exception as exc:
+        log.warning(f"get_deleted_star_works: failed to fetch {url}: {exc}")
+        raise HTTPException(status_code=502, detail="Failed to fetch actress page")
+
+    extractor = IJavTorrentExtractor()
+    raw_items = extractor.extract(html)
+    star_name = entry.get("name") or ""
+    items = [it for it in raw_items if not hidden_reason(it, [star_name], [])] or raw_items
+
+    works: list[dict[str, Any]] = []
+    for it in items[:40]:
+        c_lower = it.code.lower()
+        base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
+        cover: str | None = None
+        for fname in (
+            f"{c_lower}_mid.webp",
+            f"{c_lower}_mid.jpg",
+            f"{c_lower}_thumb.webp",
+            f"{c_lower}_thumb.jpg",
+        ):
+            if os.path.isfile(os.path.join(base_dir, fname)):
+                cover = f"/images/titles/{c_lower}/{fname}"
+                break
+        if not cover and it.cover_url:
+            cover = f"/api/search/cover?u={urllib.parse.quote(it.cover_url, safe='')}"
+
+        best_magnet = ""
+        best_res = ""
+        if it.magnets:
+            best_magnet = it.magnets[0].magnet or ""
+            best_res = it.magnets[0].resolution or ""
+        works.append({
+            "code": it.code,
+            "title": it.title or "",
+            "date": it.release_date or "",
+            "cover_url": cover,
+            "magnet": best_magnet,
+            "resolution": best_res,
+        })
+
+    _DELETED_WORKS_CACHE[url] = (now, works)
+    if len(_DELETED_WORKS_CACHE) > 64:
+        oldest = min(_DELETED_WORKS_CACHE, key=lambda k: _DELETED_WORKS_CACHE[k][0])
+        _DELETED_WORKS_CACHE.pop(oldest, None)
+
+    return {"star": entry, "works": works}
 
 
 @router.post("/deleted/{deleted_id}/restore")

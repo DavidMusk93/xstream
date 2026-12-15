@@ -1,6 +1,7 @@
 import type {
   CreatorInjectResult,
   DeletedStarItem,
+  DeletedStarWork,
   FilesConfigResponse,
   PlayDirectResponse,
   RecentPlay,
@@ -108,6 +109,15 @@ export function useApi() {
     })
     syncTraceIdFromResponse(res)
     return res._data as { items: DeletedStarItem[]; total: number }
+  }
+
+  async function getDeletedStarWorks(deletedId: number) {
+    const res = await $fetch.raw(`/api/stars/deleted/${deletedId}/works`, {
+      baseURL: config.public.apiBase,
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { star: DeletedStarItem; works: DeletedStarWork[] }
   }
 
   async function restoreDeletedStar(deletedId: number) {
@@ -282,6 +292,7 @@ export function useApi() {
     resumeTorrent,
     deleteStar,
     listDeletedStars,
+    getDeletedStarWorks,
     restoreDeletedStar,
     dismissDeletedStar,
     listTitleComments,

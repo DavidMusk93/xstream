@@ -386,97 +386,125 @@
                 </button>
 
                 <!-- Comments & live danmaku trigger -->
-                <div ref="commentPopoverRoot" class="relative">
-                  <button
-                    type="button"
-                    class="action relative bg-black/[0.05] text-foreground hover:bg-black/[0.08] hover:-translate-y-1 hover:scale-[1.04]"
-                    :data-tip="activeComments.length ? `${activeComments.length} comment${activeComments.length === 1 ? '' : 's'}` : 'Danmaku comment'"
-                    aria-label="Comments & danmaku"
-                    :aria-expanded="commentOpen"
-                    @click="toggleCommentPanel"
-                  >
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                    </svg>
-                    <span
-                      v-if="activeComments.length > 0"
-                      class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm"
-                    >{{ activeComments.length > 99 ? '99+' : activeComments.length }}</span>
-                  </button>
+                <button
+                  type="button"
+                  data-comment-trigger
+                  class="action relative bg-black/[0.05] text-foreground hover:bg-black/[0.08] hover:-translate-y-1 hover:scale-[1.04]"
+                  :data-tip="activeComments.length ? `${activeComments.length} comment${activeComments.length === 1 ? '' : 's'}` : 'Danmaku comment'"
+                  aria-label="Comments & danmaku"
+                  :aria-expanded="commentOpen"
+                  @click="toggleCommentPanel"
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                  </svg>
+                  <span
+                    v-if="activeComments.length > 0"
+                    class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm"
+                  >{{ activeComments.length > 99 ? '99+' : activeComments.length }}</span>
+                </button>
 
-                  <Transition name="pop">
+                <!-- Responsive Comment & Danmaku Sheet: bottom sheet on mobile, centered modal on desktop.
+                     Teleported to body so it can NEVER clip or run off-screen on narrow viewports. -->
+                <Teleport to="body">
+                  <Transition name="fade">
                     <div
-                      v-if="commentOpen"
-                      class="popover absolute right-0 sm:left-0 sm:right-auto bottom-full mb-3 w-[300px] sm:w-[340px] p-4 z-40 origin-bottom-right sm:origin-bottom-left text-left"
+                      v-if="commentOpen && activeTitle"
+                      class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+                      @click.self="commentOpen = false"
                     >
-                      <div class="flex items-center justify-between gap-2 mb-3">
-                        <span class="text-[13px] font-semibold text-foreground truncate">
-                          {{ activeTitle.code }} · Danmaku
-                        </span>
-                        <button
-                          type="button"
-                          class="text-[11px] font-semibold px-2.5 py-1 rounded-full transition"
-                          :class="danmakuEnabled ? 'bg-accent/12 text-accent' : 'bg-black/[0.06] text-foreground-muted'"
-                          @click="toggleDanmaku"
-                        >
-                          {{ danmakuEnabled ? '弹幕 ON' : '弹幕 OFF' }}
-                        </button>
-                      </div>
+                      <div
+                        data-comment-sheet
+                        class="sheet-surface w-full sm:max-w-md max-h-[82dvh] rounded-t-[26px] sm:rounded-[24px] flex flex-col overflow-hidden pb-[max(1rem,env(safe-area-inset-bottom))]"
+                        role="dialog"
+                        aria-modal="true"
+                        :aria-label="`${activeTitle.code} danmaku comments`"
+                      >
+                        <div class="px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-between gap-2">
+                          <div class="min-w-0">
+                            <p class="text-[16px] font-bold text-foreground truncate">{{ activeTitle.code }}</p>
+                            <p class="text-[12px] text-foreground-muted">
+                              {{ activeComments.length }} danmaku comment{{ activeComments.length === 1 ? '' : 's' }}
+                            </p>
+                          </div>
+                          <div class="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              class="text-[12px] font-semibold px-3 py-1.5 rounded-full transition"
+                              :class="danmakuEnabled ? 'bg-accent/12 text-accent' : 'bg-black/[0.06] text-foreground-muted'"
+                              @click="toggleDanmaku"
+                            >
+                              {{ danmakuEnabled ? '弹幕 ON' : '弹幕 OFF' }}
+                            </button>
+                            <button
+                              type="button"
+                              class="btn-icon !w-8 !h-8"
+                              aria-label="Close comments"
+                              @click="commentOpen = false"
+                            >
+                              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                                <line x1="18" y1="6" x2="6" y2="18" />
+                                <line x1="6" y1="6" x2="18" y2="18" />
+                              </svg>
+                            </button>
+                          </div>
+                        </div>
 
-                      <form class="space-y-2" @submit.prevent="submitComment">
-                        <div class="flex items-center gap-1.5">
-                          <input
-                            v-model="commentDraft"
-                            type="text"
-                            maxlength="120"
-                            placeholder="发一条弹幕评论…"
-                            class="field !h-9 !px-3 !text-[13px] !rounded-xl flex-1"
-                            :disabled="postingComment"
-                          />
-                          <button
-                            type="submit"
-                            class="btn btn-primary !h-9 !px-3.5 !text-[12px]"
-                            :disabled="postingComment || !commentDraft.trim()"
+                        <form class="px-5 pt-3.5 pb-3 border-b border-black/[0.05] space-y-2.5" @submit.prevent="submitComment">
+                          <div class="flex items-center gap-2">
+                            <input
+                              v-model="commentDraft"
+                              type="text"
+                              maxlength="120"
+                              placeholder="发一条弹幕评论…"
+                              class="field !h-10 !px-3.5 !text-[15px] !rounded-xl flex-1"
+                              :disabled="postingComment"
+                            />
+                            <button
+                              type="submit"
+                              class="btn btn-primary !h-10 !px-4 !text-[13px]"
+                              :disabled="postingComment || !commentDraft.trim()"
+                            >
+                              {{ postingComment ? '…' : 'Send' }}
+                            </button>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            <span class="text-[11px] uppercase tracking-wider text-foreground-muted/70">Color</span>
+                            <button
+                              v-for="c in DANMAKU_COLORS"
+                              :key="c"
+                              type="button"
+                              class="w-5 h-5 rounded-full ring-1 ring-black/15 transition-transform"
+                              :class="commentColor === c ? 'scale-125 ring-2 ring-foreground' : ''"
+                              :style="{ backgroundColor: c }"
+                              :aria-label="`Color ${c}`"
+                              @click="commentColor = c"
+                            />
+                          </div>
+                        </form>
+
+                        <div class="flex-1 overflow-y-auto px-5 py-3 space-y-2">
+                          <p v-if="activeComments.length === 0" class="text-[13px] text-foreground-muted/75 py-6 text-center">
+                            No comments yet — send the first danmaku!
+                          </p>
+                          <div
+                            v-for="c in activeComments"
+                            :key="c.id"
+                            class="flex items-start justify-between gap-2 rounded-xl bg-black/[0.035] px-3 py-2 text-[13px]"
                           >
-                            {{ postingComment ? '…' : 'Send' }}
-                          </button>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                          <span class="text-[10px] uppercase tracking-wider text-foreground-muted/70 mr-1">Color</span>
-                          <button
-                            v-for="c in DANMAKU_COLORS"
-                            :key="c"
-                            type="button"
-                            class="w-4 h-4 rounded-full ring-1 ring-black/15 transition-transform"
-                            :class="commentColor === c ? 'scale-125 ring-2 ring-foreground' : ''"
-                            :style="{ backgroundColor: c }"
-                            :aria-label="`Color ${c}`"
-                            @click="commentColor = c"
-                          />
-                        </div>
-                      </form>
-
-                      <div class="mt-3 max-h-40 overflow-y-auto space-y-1.5">
-                        <p v-if="activeComments.length === 0" class="text-[12px] text-foreground-muted/75 py-2 text-center">
-                          No comments yet — send the first danmaku!
-                        </p>
-                        <div
-                          v-for="c in activeComments"
-                          :key="c.id"
-                          class="flex items-start justify-between gap-2 rounded-xl bg-black/[0.03] px-2.5 py-1.5 text-[12px]"
-                        >
-                          <span class="text-foreground break-words leading-snug">{{ c.content }}</span>
-                          <button
-                            type="button"
-                            class="text-foreground-muted/60 hover:text-danger shrink-0 text-[11px] px-1"
-                            title="Delete comment"
-                            @click="onDeleteComment(c.id)"
-                          >✕</button>
+                            <span class="text-foreground break-words leading-snug">{{ c.content }}</span>
+                            <button
+                              type="button"
+                              class="text-foreground-muted/60 hover:text-danger shrink-0 text-[12px] px-1"
+                              title="Delete comment"
+                              @click="onDeleteComment(c.id)"
+                            >✕</button>
+                          </div>
                         </div>
                       </div>
                     </div>
                   </Transition>
-                </div>
+                </Teleport>
               </div>
             </div>
         </div>
@@ -772,11 +800,9 @@ const {
 
 const DANMAKU_COLORS = ['#FFFFFF', '#FF6B8A', '#7DD3FC', '#FDE047', '#6EE7B7']
 const commentOpen = ref(false)
-const commentPopoverRoot = ref<HTMLElement | null>(null)
 const commentDraft = ref('')
 const commentColor = ref('#FFFFFF')
 const postingComment = ref(false)
-useDismiss(commentOpen, commentPopoverRoot)
 
 const activeComments = computed(() => getComments(activeTitle.value?.code))
 

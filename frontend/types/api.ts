@@ -256,6 +256,15 @@ export interface DeletedStarItem {
   already_followed?: boolean
 }
 
+export interface DeletedStarWork {
+  code: string
+  title: string
+  date: string
+  cover_url: string | null
+  magnet: string
+  resolution: string
+}
+
 export interface TitleComment {
   id: number
   code: string
