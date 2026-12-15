@@ -111,13 +111,19 @@ export function useApi() {
     return res._data as { items: DeletedStarItem[]; total: number }
   }
 
-  async function getDeletedStarWorks(deletedId: number) {
+  async function getDeletedStarWorks(deletedId: number, refresh = false) {
     const res = await $fetch.raw(`/api/stars/deleted/${deletedId}/works`, {
       baseURL: config.public.apiBase,
       headers: _headers(),
+      query: refresh ? { refresh: 1 } : undefined,
     })
     syncTraceIdFromResponse(res)
-    return res._data as { star: DeletedStarItem; works: DeletedStarWork[] }
+    return res._data as {
+      star: DeletedStarItem
+      works: DeletedStarWork[]
+      new_count?: number
+      total?: number
+    }
   }
 
   async function restoreDeletedStar(deletedId: number) {

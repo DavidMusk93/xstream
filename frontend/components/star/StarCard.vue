@@ -7,7 +7,7 @@
           <span class="transition-colors duration-500" :style="{ color: `rgb(${auraRgb})` }">{{ String((index ?? 0) + 1).padStart(2, '0') }}</span>
           <span class="tabular-nums">{{ star.titles?.length ?? 0 }} titles</span>
           <span v-if="starAura.careerYears" class="tabular-nums text-foreground-muted/80">{{ starAura.careerYears }}y</span>
-          <div class="relative inline-flex items-center">
+          <div v-if="!replay" class="relative inline-flex items-center">
             <button
               type="button"
               data-aura-trigger
@@ -162,6 +162,7 @@
       </div>
       <div class="flex items-center gap-1 shrink-0">
         <button
+          v-if="!replay"
           class="btn-icon text-foreground-muted hover:text-foreground sm:opacity-0 sm:group-hover/star:opacity-100 focus-visible:opacity-100"
           :title="`X posts for ${star.name}`"
           :aria-label="`X posts for ${star.name}`"
@@ -170,6 +171,7 @@
           <XGlyph class="w-[15px] h-[15px]" />
         </button>
         <button
+          v-if="!replay"
           class="btn-icon text-foreground-muted hover:text-danger hover:bg-danger/10 sm:opacity-0 sm:group-hover/star:opacity-100 focus-visible:opacity-100"
           title="Unfollow star"
           aria-label="Unfollow star"
@@ -179,6 +181,22 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="3 6 5 6 21 6" />
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          </svg>
+        </button>
+        <button
+          v-else
+          type="button"
+          data-replay-restore
+          class="btn-icon bg-accent/10 text-accent hover:bg-accent hover:text-white"
+          title="Restore star"
+          aria-label="Restore star"
+          :disabled="actionBusy"
+          @click="emit('restore', star.code)"
+        >
+          <span v-if="actionBusy" class="spinner w-4 h-4" />
+          <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
           </svg>
         </button>
       </div>
@@ -332,6 +350,7 @@
                   <div class="flex items-center flex-wrap gap-x-2 gap-y-1 text-[13px] font-medium text-foreground-muted tabular-nums">
                     <span v-if="activeTitle.date">{{ fmtDate(activeTitle.date) }}</span>
                     <span v-if="activeIsHd" class="chip bg-black/[0.06] text-foreground">HD</span>
+                    <span v-if="activeTitle.is_new" class="chip bg-accent/10 text-accent font-semibold">New</span>
                     <span
                       v-if="activeCacheTier === 'L3'"
                       class="chip bg-sky-500/12 text-sky-600"
@@ -386,6 +405,7 @@
                 </button>
 
                 <button
+                  v-if="!replay"
                   type="button"
                   class="action hover:-translate-y-1 hover:scale-[1.04]"
                   :class="[
@@ -678,12 +698,22 @@ const props = defineProps<{
   star: Star
   index?: number
   activeInView?: boolean
+  /**
+   * Replay mode (homepage Delete Replay panel): the shelf previews a deleted
+   * star's synced works, so restore replaces unfollow and the library-only
+   * actions (like, aura editor, X posts) are hidden. Copy/play work off the
+   * title's own magnet/btih like library titles.
+   */
+  replay?: boolean
+  /** Parent-controlled busy state for the replay restore action. */
+  actionBusy?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'play', magnet: string, code: string, starCode: string): void
   (e: 'deleted', payload: { code: string; name: string; deletedId?: number | null }): void
   (e: 'social', code: string): void
+  (e: 'restore', code: string): void
 }>()
 
 const { track } = useTrack()

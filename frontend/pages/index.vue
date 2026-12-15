@@ -27,7 +27,7 @@
         <button class="btn-icon" title="X posts" aria-label="X posts" @click="openSocial('')">
           <XGlyph class="w-[16px] h-[16px]" />
         </button>
-        <button class="btn-icon" title="Delete replay & restore" aria-label="Delete replay" @click="deletedSheetOpen = true">
+        <button class="btn-icon" title="Delete replay & restore" aria-label="Delete replay" @click="openReplayPanel">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
             <path d="M3 3v5h5" />
@@ -153,16 +153,19 @@
             <StarCardSkeleton v-else />
           </div>
         </div>
+
+        <!-- Delete Replay panel: deleted stars rendered with the same
+             StarCard shelves as the library (replay mode), lazily synced. -->
+        <DeletedStarsPanel
+          v-model:open="deletedPanelOpen"
+          @restored="onStarRestored"
+          @jump="(code) => revealStar(code, true)"
+          @play="openVideo"
+        />
       </div>
     </main>
 
     <AddStarSheet v-model:open="addOpen" :stars="displayStars" @jump="(code) => revealStar(code, true)" @added="onStarAdded" />
-    <DeletedStarsSheet
-      v-model:open="deletedSheetOpen"
-      @restored="onStarRestored"
-      @jump="(code) => revealStar(code, true)"
-      @play="openVideo"
-    />
     <Transition name="fade">
       <div
         v-if="undoDeleteBanner"
@@ -275,7 +278,15 @@ const stats = computed(() => {
 
 const visibleCodes = ref<Set<string>>(new Set())
 const addOpen = ref(false)
-const deletedSheetOpen = ref(false)
+const deletedPanelOpen = ref(false)
+
+/** Header replay button: expand the homepage panel and scroll to it. */
+function openReplayPanel() {
+  deletedPanelOpen.value = true
+  nextTick(() => {
+    document.getElementById('deleted-replay-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
 const injectOpen = ref(false)
 const injectTarget = ref('')
 const socialOpen = ref(false)

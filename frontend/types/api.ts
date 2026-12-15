@@ -61,6 +61,8 @@ export interface Title {
   magnet_status?: string
   number?: number
   user_liked?: boolean
+  /** Replay previews only: released after the star was deleted. */
+  is_new?: boolean
 }
 
 export interface XPost {
@@ -249,12 +251,14 @@ export interface DeletedStarItem {
   jp?: string
   handle?: string
   star_page_url?: string
+  profile?: StarProfile | null
   titles_count: number
   cover_url?: string | null
   deleted_at: string | null
   restored_at: string | null
   already_followed?: boolean
   delete_count?: number
+  sibling_codes?: string[]
 }
 
 export interface DeletedStarWork {
@@ -264,6 +268,8 @@ export interface DeletedStarWork {
   cover_url: string | null
   magnet: string
   resolution: string
+  /** Released after this star was deleted (synced newest-first preview). */
+  is_new?: boolean
 }
 
 export interface TitleComment {

@@ -5,8 +5,9 @@ Verifies across the mobile UI:
 2. Aura / Palette bottom sheet opens strictly inside 390x844.
 3. Hero cover swipe advances & returns cleanly without freezing.
 4. Comment / Danmaku bottom sheet opens strictly inside 390x844.
-5. Delete Replay drawer renders large cover cards (not tiny thumbnails) and
-   tapping a card enters the star's personal works preview view.
+5. Delete Replay is a homepage panel reusing StarCard shelves (replay
+   mode): header button expands it, works sync lazily per visible card,
+   swipe/sync/restore affordances match the library shelves.
 
 Auto-skips if local frontend (:3000) or Playwright browser is unavailable.
 """
@@ -118,81 +119,63 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         page.get_by_role("button", name="Close comments").click()
         sheet.wait_for(state="hidden", timeout=3000)
 
-        # 5. Delete Replay drawer opens with scroll lock, large cover cards & enters star works view
-        page.evaluate("window.scrollTo({ top: 320, behavior: 'instant' })")
-        page.wait_for_timeout(100)
-        scroll_before = page.evaluate("Math.round(window.scrollY)")
-
-        page.get_by_role("button", name="Delete replay").click()
-        replay = page.locator("[data-deleted-replay-sheet]")
-        replay.wait_for(state="visible", timeout=5000)
-        _assert_inside_viewport(replay.bounding_box(), "Delete Replay sheet")
-
-        # Verify body is scroll-locked (touch/scroll isolated from background page)
-        body_pos = page.evaluate("getComputedStyle(document.body).position")
-        assert body_pos == "fixed", f"Expected body scroll lock (position: fixed), got {body_pos}"
-
-        first_card = page.locator("[data-replay-star-card]").first
-        first_card.wait_for(state="visible", timeout=10000)
-        cbox = first_card.bounding_box()
-        assert cbox is not None
-        assert cbox["width"] >= 300, f"Replay card should be full-width on mobile, got {cbox['width']}"
-        assert cbox["height"] >= 200, f"Replay card cover too small, got height={cbox['height']}"
-
-        # Scroll Replay list down and click a card already in view (nth(2)) so scrollTop stays exact
-        list_scroller = page.locator("[data-replay-list-scroll]")
-        list_scroller.evaluate("el => { el.scrollTop = 420; el.dispatchEvent(new Event('scroll')); }")
-        page.wait_for_timeout(150)
-        scrolled_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
-        assert scrolled_top >= 300, f"Replay list did not scroll: scrollTop={scrolled_top}"
-
-        # Tap visible card -> enters inherited StarCard Hero + Thumb Rail works view
-        page.locator("[data-replay-star-card] [role='button']").nth(2).click()
-        back_btn = page.locator("[data-replay-back]")
-        back_btn.wait_for(state="visible", timeout=5000)
-
-        # Wait for hero stage & test swipe left/right inside Replay works view
-        replay_stage = page.locator("[data-replay-hero-stage]")
-        replay_stage.wait_for(state="visible", timeout=10000)
-        r_fbox = replay_stage.bounding_box()
-        assert r_fbox is not None
-        if page.locator("[data-replay-thumb-rail] > div").count() > 1:
-            rcy = r_fbox["y"] + r_fbox["height"] * 0.5
-            page.mouse.move(r_fbox["x"] + r_fbox["width"] * 0.75, rcy)
-            page.mouse.down()
-            page.mouse.move(r_fbox["x"] + r_fbox["width"] * 0.2, rcy, steps=8)
-            page.mouse.up()
-            page.wait_for_timeout(350)
-            assert page.locator("[data-replay-thumb-rail]").get_attribute("data-active-index") == "1"
-
-        # Tap '← List' -> returns to list with exact scroll position preserved!
-        back_btn.click()
-        page.wait_for_timeout(200)
-        restored_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
-        assert abs(restored_top - scrolled_top) <= 4, (
-            f"Replay list forgot scrollTop on return: before={scrolled_top}, after={restored_top}"
-        )
-
-        # Close and reopen -> scroll memory still preserved
-        page.get_by_role("button", name="Close").first.click()
-        replay.wait_for(state="hidden", timeout=3000)
-
-        # Verify scroll lock released and background scroll position preserved
+        # 5. Delete Replay is a homepage panel reusing StarCard shelves (replay mode):
+        #    header button expands + scrolls to it, works sync lazily per visible card.
+        page.get_by_role("button", name="Delete replay", exact=True).click()
+        panel = page.locator("[data-replay-panel]")
+        panel.wait_for(state="visible", timeout=10000)
+        pbox = panel.bounding_box()
+        assert pbox is not None and pbox["x"] >= -0.5 and pbox["x"] + pbox["width"] <= 390.5, f"Replay panel overflowed viewport width: {pbox}"
+        # Panel is normal page flow — no body scroll lock (that was the sheet design)
         assert page.evaluate("getComputedStyle(document.body).position") != "fixed"
-        scroll_after = page.evaluate("Math.round(window.scrollY)")
-        assert abs(scroll_after - scroll_before) <= 2, (
-            f"Background scroll drifted while sheet was open: before={scroll_before}, after={scroll_after}"
+
+        first_card = page.locator("[data-replay-panel-card]").first
+        first_card.wait_for(state="visible", timeout=10000)
+        first_card.evaluate("el => el.scrollIntoView({ block: 'start' })")
+        page.wait_for_timeout(300)
+
+        # StarCard hero shelf (same expression as library) after lazy sync-pull
+        hero = page.locator("[data-replay-panel-card]").first.locator(".hero-frame")
+        hero.wait_for(state="visible", timeout=30000)
+        hbox = hero.bounding_box()
+        assert hbox is not None and hbox["width"] >= 300 and hbox["height"] >= 200, f"Replay hero too small: {hbox}"
+
+        # Swipe advances the replay shelf like a library shelf
+        rail = page.locator("[data-replay-panel-card]").first.locator(".thumb-rail")
+        if rail.locator("> div").count() > 1:
+            cy = hbox["y"] + hbox["height"] * 0.5
+            page.mouse.move(hbox["x"] + hbox["width"] * 0.75, cy)
+            page.mouse.down()
+            page.mouse.move(hbox["x"] + hbox["width"] * 0.2, cy, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(400)
+            assert rail.get_attribute("data-active-index") == "1"
+
+        # Restore lives on the StarCard header in replay mode (presence only — never click: it mutates the live library)
+        page.locator("[data-replay-panel-card]").first.locator("[data-replay-restore]").wait_for(state="visible", timeout=5000)
+
+        # Per-star sync button pulls latest works and settles back to enabled
+        sync_btn = page.locator("[data-replay-sync]").first
+        sync_btn.wait_for(state="visible", timeout=5000)
+        sync_btn.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(300)
+        sync_btn.click()
+        page.wait_for_timeout(300)
+        page.wait_for_function(
+            "() => { const b = document.querySelector('[data-replay-sync]'); return b && !b.disabled; }",
+            timeout=30000,
         )
 
-        page.get_by_role("button", name="Delete replay").click()
-        replay.wait_for(state="visible", timeout=5000)
-        page.wait_for_timeout(200)
-        reopened_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
-        assert abs(reopened_top - scrolled_top) <= 4, (
-            f"Replay list forgot scrollTop on reopen: before={scrolled_top}, reopened={reopened_top}"
-        )
-        page.get_by_role("button", name="Close").first.click()
-        replay.wait_for(state="hidden", timeout=3000)
+        # Collapse + reopen via header button (panel state/list preserved)
+        panel_toggle = panel.get_by_role("button", name="Delete Replay").first
+        panel_toggle.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(300)
+        panel_toggle.click()
+        page.wait_for_timeout(300)
+        assert page.locator("[data-replay-panel-card]").first.is_hidden()
+        page.get_by_role("button", name="Delete replay", exact=True).click()
+        page.wait_for_timeout(500)
+        assert page.locator("[data-replay-panel-card]").first.is_visible()
 
         # 6. Zero uncaught JS runtime errors across all mobile interactions
         assert not page_errors, f"Uncaught mobile page errors: {page_errors}"

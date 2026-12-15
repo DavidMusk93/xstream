@@ -198,11 +198,48 @@ def gc_orphaned_torrents(self, db_path: str) -> int:
 | Orphan count in metrics | ❌ Not implemented | `/api/cache/metrics` does not report orphans yet |
 | Deletion audit log | ❌ Not implemented | No structured log of who deleted which actor |
 
-## 6. Related Files
+## 6. Delete Replay (Recycle Bin)
+
+`delete_star` snapshots the star into `deleted_stars` before removal.
+The Delete Replay panel (`DeletedStarsPanel.vue`, at the bottom of the
+homepage) lists snapshots deduplicated by canonical actress identity
+(`core/db/deleted_stars.py`). It reuses the library's own expression —
+each deleted star renders as a `StarCard` shelf in replay mode (restore
+button replaces unfollow; like/aura/social hidden) — instead of a second
+hero engine. Works sync lazily per visible shelf (IntersectionObserver),
+so opening the panel never fans out into one ijav fetch per star:
+
+```text
+list view                     detail view (per star)
+---------                     ----------------------
+GET /api/stars/deleted        GET /api/stars/deleted/{id}/works
+cover: stored URL repaired    sync-pull: fetch_star_page newest-first
+  at read time from local         (sortby=created, <=3 pages, serial)
+  exports (_disk_cover_url:     magnet: sync scoring, >=1080p policy
+  mid > thumb > plain .jpg,     cover: local export, else validated
+  incl. merged sibling codes)     /api/search/cover proxy, else NULL
+stored-but-missing file  ->     is_new: release_date > deleted_at
+  cover_url = None (placeholder,  -> "NEW" badge + sync notice, so the
+  never a broken <img>)            user sees what arrived since deletion
+                                  before deciding to restore
+                                refresh=1 bypasses the 10-min cache
+                                (panel sync button); restore re-follows
+                                  star_page_url via POST .../restore
+```
+
+Cover rules (the "images don't load" fix): a URL is only emitted when the
+file exists on disk, or it goes through `proxied_cover()` which rejects
+non-ijav hosts. Frontend `<img>` tags additionally fall back to the code
+placeholder on `@error`, so a single 502 from the cover proxy never leaves
+a permanent blank/broken cell.
+
+## 7. Related Files
 
 | File | Responsibility |
 |---|---|
-| [`backend/routers/stars.py`](../../backend/routers/stars.py) | `delete_star` endpoint |
+| [`backend/routers/stars.py`](../../backend/routers/stars.py) | `delete_star` endpoint, delete-replay list/works/restore endpoints |
+| [`core/db/deleted_stars.py`](../../core/db/deleted_stars.py) | Replay snapshots, actress deduplication/merging |
+| [`frontend/components/star/DeletedStarsPanel.vue`](../../frontend/components/star/DeletedStarsPanel.vue) | Homepage replay panel (StarCard replay shelves + per-star sync) |
 | [`core/db/crud.py`](../../core/db/crud.py) | `delete_star_by_code` transaction |
 | [`backend/services/torrent_engine.py`](../../backend/services/torrent_engine.py) | `remove_torrent`, `gc_orphaned_torrents`, `_enforce_cache_limit` |
 | [`backend/routers/cache.py`](../../backend/routers/cache.py) | `POST /api/cache/gc-orphans` and metrics endpoints |
