@@ -139,17 +139,60 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         assert cbox["width"] >= 300, f"Replay card should be full-width on mobile, got {cbox['width']}"
         assert cbox["height"] >= 200, f"Replay card cover too small, got height={cbox['height']}"
 
-        first_card.locator("button").first.click()
-        page.get_by_role("button", name="Back to replay list").wait_for(state="visible", timeout=5000)
+        # Scroll Replay list down and click a card already in view (nth(2)) so scrollTop stays exact
+        list_scroller = page.locator("[data-replay-list-scroll]")
+        list_scroller.evaluate("el => { el.scrollTop = 420; el.dispatchEvent(new Event('scroll')); }")
+        page.wait_for_timeout(150)
+        scrolled_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
+        assert scrolled_top >= 300, f"Replay list did not scroll: scrollTop={scrolled_top}"
+
+        # Tap visible card -> enters inherited StarCard Hero + Thumb Rail works view
+        page.locator("[data-replay-star-card] [role='button']").nth(2).click()
+        back_btn = page.locator("[data-replay-back]")
+        back_btn.wait_for(state="visible", timeout=5000)
+
+        # Wait for hero stage & test swipe left/right inside Replay works view
+        replay_stage = page.locator("[data-replay-hero-stage]")
+        replay_stage.wait_for(state="visible", timeout=10000)
+        r_fbox = replay_stage.bounding_box()
+        assert r_fbox is not None
+        if page.locator("[data-replay-thumb-rail] > div").count() > 1:
+            rcy = r_fbox["y"] + r_fbox["height"] * 0.5
+            page.mouse.move(r_fbox["x"] + r_fbox["width"] * 0.75, rcy)
+            page.mouse.down()
+            page.mouse.move(r_fbox["x"] + r_fbox["width"] * 0.2, rcy, steps=8)
+            page.mouse.up()
+            page.wait_for_timeout(350)
+            assert page.locator("[data-replay-thumb-rail]").get_attribute("data-active-index") == "1"
+
+        # Tap '← List' -> returns to list with exact scroll position preserved!
+        back_btn.click()
+        page.wait_for_timeout(200)
+        restored_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
+        assert abs(restored_top - scrolled_top) <= 4, (
+            f"Replay list forgot scrollTop on return: before={scrolled_top}, after={restored_top}"
+        )
+
+        # Close and reopen -> scroll memory still preserved
         page.get_by_role("button", name="Close").first.click()
         replay.wait_for(state="hidden", timeout=3000)
 
-        # Verify scroll lock released and scroll position preserved
+        # Verify scroll lock released and background scroll position preserved
         assert page.evaluate("getComputedStyle(document.body).position") != "fixed"
         scroll_after = page.evaluate("Math.round(window.scrollY)")
         assert abs(scroll_after - scroll_before) <= 2, (
             f"Background scroll drifted while sheet was open: before={scroll_before}, after={scroll_after}"
         )
+
+        page.get_by_role("button", name="Delete replay").click()
+        replay.wait_for(state="visible", timeout=5000)
+        page.wait_for_timeout(200)
+        reopened_top = list_scroller.evaluate("el => Math.round(el.scrollTop)")
+        assert abs(reopened_top - scrolled_top) <= 4, (
+            f"Replay list forgot scrollTop on reopen: before={scrolled_top}, reopened={reopened_top}"
+        )
+        page.get_by_role("button", name="Close").first.click()
+        replay.wait_for(state="hidden", timeout=3000)
 
         # 6. Zero uncaught JS runtime errors across all mobile interactions
         assert not page_errors, f"Uncaught mobile page errors: {page_errors}"
