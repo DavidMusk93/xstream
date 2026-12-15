@@ -3,7 +3,7 @@
     <Transition name="sheet" :duration="{ enter: 450, leave: 220 }">
       <div
         v-if="open"
-        class="sheet-root fixed inset-0 z-[90] flex items-end sm:items-center justify-center sm:p-6"
+        class="sheet-root fixed inset-0 z-[90] flex items-end sm:items-center justify-center sm:p-6 touch-none overscroll-none"
         @pointerdown.self="open = false"
       >
         <div class="sheet-scrim absolute inset-0 bg-black/28 sm:backdrop-blur-[6px] pointer-events-none" />
@@ -11,7 +11,7 @@
           role="dialog"
           aria-modal="true"
           :aria-label="title"
-          class="sheet-panel sheet-surface relative w-full sm:max-w-[520px] max-h-[88dvh] overflow-y-auto rounded-t-[28px] sm:rounded-[28px] pb-[env(safe-area-inset-bottom)]"
+          class="sheet-panel sheet-surface relative w-full sm:max-w-[520px] max-h-[88dvh] overflow-y-auto overscroll-contain touch-pan-y rounded-t-[28px] sm:rounded-[28px] pb-[env(safe-area-inset-bottom)]"
         >
           <div class="sm:hidden flex justify-center pt-2.5">
             <span class="w-9 h-1 rounded-full bg-black/[0.12]" />
@@ -40,18 +40,18 @@
 const open = defineModel<boolean>('open', { default: false })
 defineProps<{ title: string; subtitle?: string }>()
 
+useScrollLock(open)
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') open.value = false
 }
 
 watch(open, (isOpen) => {
-  document.documentElement.style.overflow = isOpen ? 'hidden' : ''
   if (isOpen) document.addEventListener('keydown', onKeydown)
   else document.removeEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
-  document.documentElement.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
 })
 </script>

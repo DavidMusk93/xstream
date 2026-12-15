@@ -118,11 +118,19 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         page.get_by_role("button", name="Close comments").click()
         sheet.wait_for(state="hidden", timeout=3000)
 
-        # 5. Delete Replay drawer opens with large cover cards & enters star works view
+        # 5. Delete Replay drawer opens with scroll lock, large cover cards & enters star works view
+        page.evaluate("window.scrollTo({ top: 320, behavior: 'instant' })")
+        page.wait_for_timeout(100)
+        scroll_before = page.evaluate("Math.round(window.scrollY)")
+
         page.get_by_role("button", name="Delete replay").click()
         replay = page.locator("[data-deleted-replay-sheet]")
         replay.wait_for(state="visible", timeout=5000)
         _assert_inside_viewport(replay.bounding_box(), "Delete Replay sheet")
+
+        # Verify body is scroll-locked (touch/scroll isolated from background page)
+        body_pos = page.evaluate("getComputedStyle(document.body).position")
+        assert body_pos == "fixed", f"Expected body scroll lock (position: fixed), got {body_pos}"
 
         first_card = page.locator("[data-replay-star-card]").first
         first_card.wait_for(state="visible", timeout=10000)
@@ -134,6 +142,14 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         first_card.locator("button").first.click()
         page.get_by_role("button", name="Back to replay list").wait_for(state="visible", timeout=5000)
         page.get_by_role("button", name="Close").first.click()
+        replay.wait_for(state="hidden", timeout=3000)
+
+        # Verify scroll lock released and scroll position preserved
+        assert page.evaluate("getComputedStyle(document.body).position") != "fixed"
+        scroll_after = page.evaluate("Math.round(window.scrollY)")
+        assert abs(scroll_after - scroll_before) <= 2, (
+            f"Background scroll drifted while sheet was open: before={scroll_before}, after={scroll_after}"
+        )
 
         # 6. Zero uncaught JS runtime errors across all mobile interactions
         assert not page_errors, f"Uncaught mobile page errors: {page_errors}"

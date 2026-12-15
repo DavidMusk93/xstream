@@ -3,7 +3,7 @@
     <Transition name="xsocial" :duration="{ enter: 450, leave: 220 }">
       <div
         v-if="open"
-        class="xs-root fixed inset-0 z-[95] flex items-end sm:items-center justify-center sm:p-6"
+        class="xs-root fixed inset-0 z-[95] flex items-end sm:items-center justify-center sm:p-6 touch-none overscroll-none"
         @pointerdown.self="open = false"
       >
         <div class="xs-scrim absolute inset-0 bg-black/28 sm:backdrop-blur-[6px] pointer-events-none" />
@@ -11,7 +11,7 @@
           role="dialog"
           aria-modal="true"
           aria-label="X posts"
-          class="xs-panel sheet-surface relative w-full sm:max-w-[640px] h-[92dvh] sm:h-auto sm:max-h-[88dvh] flex flex-col rounded-t-[28px] sm:rounded-[28px] pb-[env(safe-area-inset-bottom)]"
+          class="xs-panel sheet-surface relative w-full sm:max-w-[640px] h-[92dvh] sm:h-auto sm:max-h-[88dvh] flex flex-col rounded-t-[28px] sm:rounded-[28px] pb-[env(safe-area-inset-bottom)] overscroll-contain"
         >
           <div class="sm:hidden flex justify-center pt-2.5 shrink-0">
             <span class="w-9 h-1 rounded-full bg-black/[0.12]" />
@@ -560,18 +560,18 @@ function fullTime(iso: string): string {
   return Number.isNaN(t) ? '' : new Date(t).toLocaleString()
 }
 
+useScrollLock(open)
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') open.value = false
 }
 
 watch(open, (isOpen) => {
-  document.documentElement.style.overflow = isOpen ? 'hidden' : ''
   if (isOpen) document.addEventListener('keydown', onKeydown)
   else document.removeEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
-  document.documentElement.style.overflow = ''
   document.removeEventListener('keydown', onKeydown)
 })
 </script>

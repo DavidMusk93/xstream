@@ -30,12 +30,13 @@
               <Transition name="fade">
                 <div
                   v-if="auraOpen"
-                  class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+                  class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 touch-none overscroll-none"
                   @click.self="auraOpen = false"
+                  @touchmove.self.prevent
                 >
                   <div
                     data-aura-sheet
-                    class="sheet-surface w-full sm:max-w-sm max-h-[82dvh] overflow-y-auto rounded-t-[26px] sm:rounded-[24px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-sans tracking-normal text-left"
+                    class="sheet-surface w-full sm:max-w-sm max-h-[82dvh] overflow-y-auto overscroll-contain touch-pan-y rounded-t-[26px] sm:rounded-[24px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] font-sans tracking-normal text-left"
                     role="dialog"
                     aria-modal="true"
                     :aria-label="`${star.name} palette & profile`"
@@ -434,17 +435,18 @@
                   <Transition name="fade">
                     <div
                       v-if="commentOpen && activeTitle"
-                      class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+                      class="fixed inset-0 z-50 bg-black/35 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 touch-none overscroll-none"
                       @click.self="commentOpen = false"
+                      @touchmove.self.prevent
                     >
                       <div
                         data-comment-sheet
-                        class="sheet-surface w-full sm:max-w-md max-h-[82dvh] rounded-t-[26px] sm:rounded-[24px] flex flex-col overflow-hidden pb-[max(1rem,env(safe-area-inset-bottom))]"
+                        class="sheet-surface w-full sm:max-w-md max-h-[82dvh] rounded-t-[26px] sm:rounded-[24px] flex flex-col overflow-hidden overscroll-contain pb-[max(1rem,env(safe-area-inset-bottom))]"
                         role="dialog"
                         aria-modal="true"
                         :aria-label="`${activeTitle.code} danmaku comments`"
                       >
-                        <div class="px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-between gap-2">
+                        <div class="px-5 pt-4 pb-3 border-b border-black/[0.06] flex items-center justify-between gap-2 touch-none">
                           <div class="min-w-0">
                             <p class="text-[16px] font-bold text-foreground truncate">{{ activeTitle.code }}</p>
                             <p class="text-[12px] text-foreground-muted">
@@ -507,7 +509,7 @@
                           </div>
                         </form>
 
-                        <div class="flex-1 overflow-y-auto px-5 py-3 space-y-2">
+                        <div class="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-5 py-3 space-y-2">
                           <p v-if="activeComments.length === 0" class="text-[13px] text-foreground-muted/75 py-6 text-center">
                             No comments yet — send the first danmaku!
                           </p>
@@ -747,6 +749,7 @@ const auraTraitBrief = computed(() => {
 })
 
 const auraOpen = ref(false)
+useScrollLock(auraOpen)
 const editingProfile = ref(false)
 const savingProfile = ref(false)
 const profileForm = reactive<StarProfile>({
@@ -821,6 +824,7 @@ const {
 
 const DANMAKU_COLORS = ['#FFFFFF', '#FF6B8A', '#7DD3FC', '#FDE047', '#6EE7B7']
 const commentOpen = ref(false)
+useScrollLock(commentOpen)
 const commentDraft = ref('')
 const commentColor = ref('#FFFFFF')
 const postingComment = ref(false)

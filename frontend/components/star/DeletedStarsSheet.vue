@@ -3,18 +3,19 @@
     <Transition name="fade">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 bg-black/40 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+        class="fixed inset-0 z-50 bg-black/40 sm:backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 touch-none overscroll-none"
         @click.self="close"
+        @touchmove.self.prevent
       >
         <div
           data-deleted-replay-sheet
-          class="sheet-surface w-full sm:max-w-2xl h-[92dvh] sm:h-auto sm:max-h-[88vh] rounded-t-[26px] sm:rounded-[26px] flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)]"
+          class="sheet-surface w-full sm:max-w-2xl h-[92dvh] sm:h-auto sm:max-h-[88vh] rounded-t-[26px] sm:rounded-[26px] flex flex-col overflow-hidden overscroll-contain pb-[env(safe-area-inset-bottom)]"
           role="dialog"
           aria-modal="true"
           aria-label="Deleted stars replay"
         >
           <!-- Header (List vs Star Works Detail) -->
-          <div class="px-4 sm:px-5 pt-4 sm:pt-5 pb-3 border-b border-black/[0.06] flex items-center justify-between gap-2 shrink-0">
+          <div class="px-4 sm:px-5 pt-4 sm:pt-5 pb-3 border-b border-black/[0.06] flex items-center justify-between gap-2 shrink-0 touch-none">
             <div class="flex items-center gap-2 min-w-0">
               <button
                 v-if="selectedStar"
@@ -71,8 +72,23 @@
             </div>
           </div>
 
+          <!-- Inline feedback banner (restore success / error without wiping the list) -->
+          <div
+            v-if="actionNotice || actionError"
+            class="px-4 sm:px-5 py-2.5 text-[13px] flex items-center justify-between gap-2 shrink-0 border-b border-black/[0.05]"
+            :class="actionError ? 'bg-danger/10 text-danger' : 'bg-emerald-500/10 text-emerald-700'"
+          >
+            <span class="truncate font-medium">{{ actionError || actionNotice }}</span>
+            <button
+              type="button"
+              class="text-current/70 hover:text-current text-[12px] px-1 shrink-0"
+              aria-label="Dismiss notice"
+              @click="actionError = ''; actionNotice = ''"
+            >✕</button>
+          </div>
+
           <!-- ═══ DETAIL VIEW: Personal Works Homepage ═══ -->
-          <div v-if="selectedStar" class="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-5">
+          <div class="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-4 sm:px-5 py-4 space-y-5" v-if="selectedStar">
             <div v-if="worksLoading" class="py-16 text-center text-[14px] text-foreground-muted">
               Loading {{ selectedStar.name }}'s works…
             </div>
@@ -140,7 +156,7 @@
 
           <!-- ═══ LIST VIEW: Large Cover Replay Cards ═══ -->
           <template v-else>
-            <div class="px-4 sm:px-5 py-3 border-b border-black/[0.05] flex items-center gap-2 shrink-0">
+            <div class="px-4 sm:px-5 py-3 border-b border-black/[0.05] flex items-center gap-2 shrink-0 touch-none">
               <input
                 v-model="query"
                 type="search"
@@ -157,7 +173,7 @@
               </button>
             </div>
 
-            <div class="flex-1 overflow-y-auto px-4 sm:px-5 py-4">
+            <div class="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-4 sm:px-5 py-4">
               <div v-if="loading" class="py-12 text-center text-[14px] text-foreground-muted">
                 Loading history…
               </div>
@@ -276,9 +292,34 @@ const {
 const items = ref<DeletedStarItem[]>([])
 const loading = ref(false)
 const errorMsg = ref('')
+const actionError = ref('')
+const actionNotice = ref('')
 const query = ref('')
 const hideRestored = ref(true)
 const restoringId = ref<number | null>(null)
+
+useScrollLock(toRef(props, 'open'))
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  if (selectedStar.value) exitDetail()
+  else close()
+}
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (typeof document === 'undefined') return
+    if (isOpen) document.addEventListener('keydown', onKeydown)
+    else document.removeEventListener('keydown', onKeydown)
+  },
+)
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('keydown', onKeydown)
+  }
+})
 
 const selectedStar = ref<DeletedStarItem | null>(null)
 const works = ref<DeletedStarWork[]>([])
@@ -381,27 +422,30 @@ const filteredItems = computed(() => {
 async function onRestore(item: DeletedStarItem) {
   if (restoringId.value != null) return
   restoringId.value = item.id
-  errorMsg.value = ''
+  actionError.value = ''
+  actionNotice.value = ''
   try {
     const res = await restoreDeletedStar(item.id)
     item.restored_at = new Date().toISOString()
     item.already_followed = true
+    actionNotice.value = res.already_active
+      ? `${res.name} is already in your library`
+      : `Restored ${res.name} — syncing titles…`
     emit('restored', { code: res.code, name: res.name, handle: res.handle })
   } catch (e: any) {
-    const msg = e?.data?.detail || e?.message || 'Restore failed'
-    if (selectedStar.value) worksError.value = msg
-    else errorMsg.value = msg
+    actionError.value = e?.data?.detail || e?.message || 'Restore failed'
   } finally {
     restoringId.value = null
   }
 }
 
 async function onDismiss(item: DeletedStarItem) {
+  actionError.value = ''
   try {
     await dismissDeletedStar(item.id)
     items.value = items.value.filter((x) => x.id !== item.id)
   } catch (e: any) {
-    errorMsg.value = e?.data?.detail || e?.message || 'Remove failed'
+    actionError.value = e?.data?.detail || e?.message || 'Remove failed'
   }
 }
 

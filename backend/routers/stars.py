@@ -706,7 +706,7 @@ async def restore_deleted_star(deleted_id: int) -> dict[str, Any]:
         )
 
     try:
-        added = await add_star(AddStarRequest(url=url))
+        added = await add_star(AddStarRequest(star_page_url=url))
     except HTTPException as exc:
         if exc.status_code == 409:
             await db_write(mark_deleted_star_restored, deleted_id)

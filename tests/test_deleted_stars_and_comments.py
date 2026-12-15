@@ -69,3 +69,38 @@ def test_title_comments_lifecycle(pg_test_db):
     assert removed == {"id": c1["id"], "code": "ABC-123"}
     assert delete_comment(c1["id"]) is None
     assert len(list_comments("ABC-123")) == 1
+
+
+@pytest.mark.asyncio
+async def test_restore_deleted_star_builds_valid_add_star_request(pg_test_db, monkeypatch):
+    """Regression: restore_deleted_star must pass star_page_url (not url) to AddStarRequest."""
+    from backend.routers import stars as stars_router
+
+    did = record_deleted_star(
+        code="REST-001",
+        name="Restore Test Star",
+        star_page_url="https://ijavtorrent.com/actress/restore-test-12345",
+        titles_count=5,
+    )
+    captured: list[stars_router.AddStarRequest] = []
+
+    async def fake_add_star(req: stars_router.AddStarRequest) -> stars_router.AddStarResponse:
+        captured.append(req)
+        return stars_router.AddStarResponse(
+            name="Restore Test Star",
+            code="REST-001",
+            handle="restore_test",
+            star_page_url=req.star_page_url,
+            titles_found=5,
+        )
+
+    monkeypatch.setattr(stars_router, "add_star", fake_add_star)
+    res = await stars_router.restore_deleted_star(did)
+    assert res["restored"] is True
+    assert res["code"] == "REST-001"
+    assert len(captured) == 1
+    assert captured[0].star_page_url == "https://ijavtorrent.com/actress/restore-test-12345"
+
+    entry = get_deleted_star(did)
+    assert entry is not None and entry["restored_at"] is not None
+    purge_deleted_star_entry(did)
