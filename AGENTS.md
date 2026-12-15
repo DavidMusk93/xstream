@@ -146,6 +146,7 @@ production; the frontend needs `npm run build` + restart.
 ## 7. Tests
 
 ```bash
+./scripts/verify_delivery.sh                # mandatory 4-gate delivery harness (backend contracts + Vitest + 390x844 Playwright + live health)
 uv run python -m pytest tests/ -v            # all
 uv run python -m pytest tests/<file> -v      # single
 ```
