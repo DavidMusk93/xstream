@@ -27,6 +27,13 @@
         <button class="btn-icon" title="X posts" aria-label="X posts" @click="openSocial('')">
           <XGlyph class="w-[16px] h-[16px]" />
         </button>
+        <button class="btn-icon" title="Delete replay & restore" aria-label="Delete replay" @click="deletedSheetOpen = true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+        </button>
         <EventPanel />
         <CachePanel :stars="displayStars" />
         <button
@@ -138,6 +145,7 @@
               v-if="visibleCodes.has(star.code)"
               :star="star"
               :index="index"
+              :active-in-view="navActive === star.code || index <= 1"
               @play="openVideo"
               @deleted="onStarDeleted"
               @social="openSocial"
@@ -149,6 +157,30 @@
     </main>
 
     <AddStarSheet v-model:open="addOpen" :stars="displayStars" @jump="(code) => revealStar(code, true)" @added="onStarAdded" />
+    <DeletedStarsSheet v-model:open="deletedSheetOpen" @restored="onStarRestored" />
+    <Transition name="fade">
+      <div
+        v-if="undoDeleteBanner"
+        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full bg-foreground text-white shadow-float flex items-center gap-3 text-[13px]"
+      >
+        <span>Deleted <strong>{{ undoDeleteBanner.name }}</strong></span>
+        <button
+          v-if="undoDeleteBanner.deletedId"
+          type="button"
+          class="px-3 py-1 rounded-full bg-accent text-white font-semibold hover:bg-accent-hover transition"
+          :disabled="undoingDelete"
+          @click="onUndoRecentDelete"
+        >
+          {{ undoingDelete ? 'Restoring…' : 'Undo' }}
+        </button>
+        <button
+          type="button"
+          class="text-white/65 hover:text-white transition"
+          aria-label="Dismiss"
+          @click="dismissUndoBanner"
+        >✕</button>
+      </div>
+    </Transition>
     <XSocialOverlay
       v-model:open="socialOpen"
       v-model:filter="socialFilter"
@@ -238,6 +270,7 @@ const stats = computed(() => {
 
 const visibleCodes = ref<Set<string>>(new Set())
 const addOpen = ref(false)
+const deletedSheetOpen = ref(false)
 const injectOpen = ref(false)
 const injectTarget = ref('')
 const socialOpen = ref(false)
@@ -470,10 +503,49 @@ async function consumeStarQuery() {
 onMounted(consumeStarQuery)
 watch(() => route.query.star, consumeStarQuery)
 
-function onStarDeleted(code: string) {
-  deletedCodes.value.add(code)
-  track('delete_star', { code })
-  addLog({ kind: 'action', title: `Deleted star ${code}`, state: 'success' })
+const undoDeleteBanner = ref<{ code: string; name: string; deletedId?: number | null } | null>(null)
+const undoingDelete = ref(false)
+let undoBannerTimer: ReturnType<typeof setTimeout> | null = null
+
+function dismissUndoBanner() {
+  undoDeleteBanner.value = null
+  if (undoBannerTimer) {
+    clearTimeout(undoBannerTimer)
+    undoBannerTimer = null
+  }
+}
+
+function onStarDeleted(payload: { code: string; name: string; deletedId?: number | null }) {
+  deletedCodes.value.add(payload.code)
+  track('delete_star', { code: payload.code })
+  addLog({ kind: 'action', title: `Deleted star ${payload.name}`, state: 'success' })
+  undoDeleteBanner.value = payload
+  if (undoBannerTimer) clearTimeout(undoBannerTimer)
+  undoBannerTimer = setTimeout(() => {
+    undoDeleteBanner.value = null
+    undoBannerTimer = null
+  }, 7000)
+}
+
+function onStarRestored(payload: { code: string; name: string; handle?: string }) {
+  deletedCodes.value.delete(payload.code)
+  onStarAdded(payload)
+  addLog({ kind: 'action', title: `Restored ${payload.name}`, state: 'success' })
+}
+
+async function onUndoRecentDelete() {
+  const banner = undoDeleteBanner.value
+  if (!banner?.deletedId || undoingDelete.value) return
+  undoingDelete.value = true
+  try {
+    const res = await restoreDeletedStar(banner.deletedId)
+    dismissUndoBanner()
+    onStarRestored({ code: res.code, name: res.name, handle: res.handle })
+  } catch (e: any) {
+    finishToast('Restore failed', e?.data?.detail || e?.message || '', 'error')
+  } finally {
+    undoingDelete.value = false
+  }
 }
 
 /** `magnet` is an info-hash from the shelf (Title.btih) or a full magnet URI. */
@@ -491,7 +563,7 @@ const syncRunning = ref(false)
 const syncError = ref('')
 const { track } = useTrack()
 const { add: addLog } = useEventLog()
-const { getSyncStatus } = useApi()
+const { getSyncStatus, restoreDeletedStar } = useApi()
 
 async function fetchSyncStatus(silent = false) {
   try {
@@ -701,6 +773,7 @@ onMounted(() => {
   onUnmounted(() => {
     unsubs.forEach((fn) => fn())
     if (toastTimer) clearTimeout(toastTimer)
+    if (undoBannerTimer) clearTimeout(undoBannerTimer)
   })
 })
 
@@ -719,7 +792,7 @@ if (import.meta.client) {
       }
     })
   }, {
-    rootMargin: '600px',
+    rootMargin: '240px',
     threshold: 0,
   })
 }

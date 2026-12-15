@@ -1,0 +1,70 @@
+"""Regression tests for deleted_stars replay & title_comments danmaku."""
+
+from __future__ import annotations
+
+import pytest
+
+from core.db.comments import add_comment, delete_comment, list_comments, list_comments_batch
+from core.db.deleted_stars import (
+    get_deleted_star,
+    list_deleted_stars,
+    mark_deleted_star_restored,
+    purge_deleted_star_entry,
+    record_deleted_star,
+)
+
+
+def test_deleted_stars_lifecycle(pg_test_db):
+    """Recording, listing, searching, restoring, and purging deleted stars."""
+    did = record_deleted_star(
+        code="TEST-001",
+        name="Test Actress",
+        jp="テスト",
+        handle="test-actress",
+        star_page_url="https://ijavtorrent.com/actress/test-actress-99999",
+        profile={"style": "rose", "height_cm": 165},
+        titles_count=12,
+        cover_url="/images/titles/test-001/test-001_thumb.webp",
+    )
+    assert did > 0
+
+    entry = get_deleted_star(did)
+    assert entry is not None
+    assert entry["code"] == "TEST-001"
+    assert entry["name"] == "Test Actress"
+    assert entry["titles_count"] == 12
+    assert entry["profile"] == {"style": "rose", "height_cm": 165}
+    assert entry["restored_at"] is None
+
+    items = list_deleted_stars(query="Actress")
+    assert any(it["id"] == did for it in items)
+
+    assert mark_deleted_star_restored(did) is True
+    after = get_deleted_star(did)
+    assert after is not None and after["restored_at"] is not None
+
+    unrestored = list_deleted_stars(include_restored=False)
+    assert all(it["id"] != did for it in unrestored)
+
+    assert purge_deleted_star_entry(did) is True
+    assert get_deleted_star(did) is None
+
+
+def test_title_comments_lifecycle(pg_test_db):
+    """Adding, listing, batch-fetching, and deleting title danmaku comments."""
+    c1 = add_comment(code="abc-123", star_code="star-1", content="Great cinematography", color="#FFFFFF")
+    c2 = add_comment(code="ABC-123", star_code="STAR-1", content="Top pick!", color="#FF6B8A")
+    assert c1["code"] == "ABC-123"
+    assert c2["id"] > c1["id"]
+
+    items = list_comments("abc-123")
+    assert [c["id"] for c in items] == [c2["id"], c1["id"]]
+
+    batch = list_comments_batch(["ABC-123", "NOPE-999"])
+    assert len(batch["ABC-123"]) == 2
+    assert "NOPE-999" not in batch
+
+    removed = delete_comment(c1["id"])
+    assert removed == {"id": c1["id"], "code": "ABC-123"}
+    assert delete_comment(c1["id"]) is None
+    assert len(list_comments("ABC-123")) == 1

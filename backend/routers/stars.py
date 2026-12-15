@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Request, Depends, Path
+from fastapi import APIRouter, HTTPException, Query, Request, Depends, Path
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from typing import Any
@@ -528,6 +528,147 @@ async def add_star(request: AddStarRequest) -> AddStarResponse:
     )
 
 
+# ── Delete Replay / Recycle Bin ─────────────────────────────────────
+
+def _star_delete_snapshot(code: str) -> dict[str, Any]:
+    """Capture profile, title count, and a representative cover before deletion."""
+    conn = _db_conn()
+    try:
+        row = conn.execute(
+            "SELECT profile FROM stars WHERE code = %s",
+            [code],
+        ).fetchone()
+        profile = row[0] if (row and isinstance(row[0], dict)) else None
+        cnt_row = conn.execute(
+            "SELECT count(*) FROM titles WHERE star_code = %s",
+            [code],
+        ).fetchone()
+        titles_count = int(cnt_row[0]) if cnt_row else 0
+        cover_row = conn.execute(
+            """
+            SELECT code FROM titles
+            WHERE star_code = %s
+            ORDER BY release_date_sort DESC NULLS LAST, id DESC
+            LIMIT 1
+            """,
+            [code],
+        ).fetchone()
+        cover_url = None
+        if cover_row and cover_row[0]:
+            c_lower = str(cover_row[0]).lower()
+            base_dir = os.path.join(IMAGES_DIR, "titles", c_lower)
+            if os.path.isfile(os.path.join(base_dir, f"{c_lower}_thumb.webp")):
+                cover_url = f"/images/titles/{c_lower}/{c_lower}_thumb.webp"
+            elif os.path.isfile(os.path.join(base_dir, f"{c_lower}_thumb.jpg")):
+                cover_url = f"/images/titles/{c_lower}/{c_lower}_thumb.jpg"
+        return {
+            "profile": profile,
+            "titles_count": titles_count,
+            "cover_url": cover_url,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/deleted")
+async def get_deleted_stars(
+    limit: int = Query(120, ge=1, le=500),
+    q: str = Query("", max_length=100),
+    include_restored: bool = Query(True),
+) -> dict[str, Any]:
+    """List recently deleted stars (delete replay / recycle bin)."""
+    from core.db.deleted_stars import list_deleted_stars
+
+    items = await db_read(
+        list_deleted_stars,
+        limit=limit,
+        query=q,
+        include_restored=include_restored,
+    )
+    config = _load_config()
+    active_stars = config.get("stars", [])
+    active_codes = {s.get("code") for s in active_stars if s.get("code")}
+    active_urls = {s.get("star_page_url") for s in active_stars if s.get("star_page_url")}
+    for item in items:
+        item["already_followed"] = (
+            item["code"] in active_codes
+            or (bool(item["star_page_url"]) and item["star_page_url"] in active_urls)
+        )
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/deleted/{deleted_id}/restore")
+async def restore_deleted_star(deleted_id: int) -> dict[str, Any]:
+    """Restore a previously deleted star by re-following its ijavtorrent URL."""
+    from core.db.deleted_stars import get_deleted_star, mark_deleted_star_restored
+
+    entry = await db_read(get_deleted_star, deleted_id)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Deleted star record not found")
+
+    url = (entry.get("star_page_url") or "").strip()
+    if not url:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing source URL for this historical entry; please search and follow manually",
+        )
+
+    try:
+        added = await add_star(AddStarRequest(url=url))
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            await db_write(mark_deleted_star_restored, deleted_id)
+            return {
+                "restored": True,
+                "already_active": True,
+                "code": entry["code"],
+                "name": entry["name"],
+            }
+        raise
+
+    # Restore saved aura/profile metadata if present
+    profile = entry.get("profile")
+    if isinstance(profile, dict) and profile:
+        from psycopg.types.json import Jsonb
+
+        def _restore_profile(star_code: str, prof: dict[str, Any]) -> None:
+            conn = _db_conn()
+            try:
+                conn.execute(
+                    "UPDATE stars SET profile = %s WHERE code = %s",
+                    [Jsonb(prof), star_code],
+                )
+            finally:
+                conn.close()
+
+        try:
+            await db_write(_restore_profile, added.code, profile)
+            invalidate_stars_cache()
+        except Exception as e:
+            log.warning(f"restore_deleted_star: failed to restore profile for {added.code}: {e}")
+
+    await db_write(mark_deleted_star_restored, deleted_id)
+    return {
+        "restored": True,
+        "already_active": False,
+        "code": added.code,
+        "name": added.name,
+        "handle": added.handle,
+        "titles_found": added.titles_found,
+    }
+
+
+@router.delete("/deleted/{deleted_id}")
+async def dismiss_deleted_star(deleted_id: int) -> dict[str, Any]:
+    """Permanently remove a record from the delete replay history."""
+    from core.db.deleted_stars import purge_deleted_star_entry
+
+    removed = await db_write(purge_deleted_star_entry, deleted_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Deleted star record not found")
+    return {"id": deleted_id, "removed": True}
+
+
 # ── Delete Star ─────────────────────────────────────────────────────
 
 def _star_magnet_hashes(code: str) -> list[str]:
@@ -565,84 +706,117 @@ async def delete_star(
     request: Request,
     code: str = Path(..., pattern=CODE_PATTERN),
 ) -> dict[str, Any]:
-    """Delete an actor: remove from config.json and DB, clear all title caches for this actor."""
+    """Delete an actor: snapshot to deleted_stars, remove from config/DB, purge caches async."""
     config = _load_config()
     stars = config.get("stars", [])
-    original_len = len(stars)
-    config["stars"] = [s for s in stars if s.get("code") != code]
-
-    if len(config["stars"]) == original_len:
+    target = next((s for s in stars if s.get("code") == code), None)
+    if target is None:
         raise HTTPException(status_code=404, detail="Actor not found")
 
-    _save_config(config)
-
-    # Query all magnet hashes for this actor's titles (unavailable after DB deletion)
+    # Capture snapshot & magnet hashes before DB deletion
     engine = request.app.state.engine
+    snapshot: dict[str, Any] = {"profile": None, "titles_count": 0, "cover_url": None}
     magnet_hashes: list[str] = []
+    try:
+        snapshot = await db_read(_star_delete_snapshot, code)
+    except Exception as e:
+        log.warning(f"delete_star: failed to snapshot {code}: {e}")
     try:
         magnet_hashes = await db_read(_star_magnet_hashes, code)
     except Exception as e:
         log.warning(f"delete_star: failed to query magnet hashes for {code}: {e}")
+
+    # Persist to delete replay history before removing
+    from core.db.deleted_stars import record_deleted_star
+
+    deleted_id: int | None = None
+    try:
+        deleted_id = await db_write(
+            record_deleted_star,
+            code=code,
+            name=target.get("name") or code,
+            jp=target.get("jp") or "",
+            handle=target.get("handle") or "",
+            star_page_url=target.get("star_page_url") or "",
+            profile=snapshot.get("profile"),
+            titles_count=snapshot.get("titles_count", 0),
+            cover_url=snapshot.get("cover_url"),
+        )
+    except Exception as e:
+        log.warning(f"delete_star: failed to record deleted_stars for {code}: {e}")
+
+    config["stars"] = [s for s in stars if s.get("code") != code]
+    _save_config(config)
 
     from core import db
     deleted = await db_write(db.delete_star_by_code, code)
     if not deleted:
         log.warning(f"star {code} removed from config but not found in db")
 
-    # Clear all L1/L2/L3 caches, archive_state rows, and tracing bits for this actor's titles
-    from backend.services import bt_client
-    from core.db.archive_state import delete_archive_states
-
-    if magnet_hashes:
-        sem = asyncio.Semaphore(8)
-        purged = 0
-        absent = 0
-        failures: list[str] = []
-
-        async def _purge_one(hash_str: str) -> None:
-            nonlocal purged, absent
-            async with sem:
-                try:
-                    if bt_client.is_enabled():
-                        res = await bt_client.purge_hash(hash_str)
-                        if res.get("l1_deleted") or res.get("l3_deleted"):
-                            purged += 1
-                        elif res.get("l1_already_absent"):
-                            absent += 1
-                    else:
-                        if await asyncio.to_thread(engine.remove_torrent, hash_str):
-                            purged += 1
-                        else:
-                            absent += 1
-                except Exception as e:  # noqa: BLE001 - reported, never fatal
-                    failures.append(f"{hash_str[:12]}...: {e}")
-
-        await asyncio.gather(*(_purge_one(h) for h in magnet_hashes))
-        # One summary line: a single actor delete fans out to hundreds of
-        # hashes, and per-hash logging turned a clean delete into a wall of
-        # "failed to remove torrent" warnings for hashes that were already gone.
-        log.info(
-            f"delete_star: purged {purged}/{len(magnet_hashes)} cached torrent(s) for {code}"
-            f" (already absent: {absent})"
-        )
-        if failures:
-            log.warning(
-                f"delete_star: {len(failures)} purge failure(s) for {code}: "
-                + "; ".join(failures[:5])
-                + (" …" if len(failures) > 5 else "")
-            )
-
-    if magnet_hashes:
-        try:
-            removed_arch = await db_write(delete_archive_states, magnet_hashes)
-            if removed_arch:
-                log.info(f"delete_star: removed {removed_arch} archive_state row(s) for {code}")
-        except Exception as e:
-            log.warning(f"delete_star: failed to clean archive_state for {code}: {e}")
-
     invalidate_stars_cache()
-    log.info(f"star deleted: {code}")
-    return {"code": code, "deleted": True}
+    log.info(f"star deleted: {code} (history id={deleted_id})")
+
+    await publish_event("star.deleted", {
+        "code": code,
+        "name": target.get("name") or code,
+        "deleted_id": deleted_id,
+    })
+
+    # Purge L1/L3 caches and archive_state asynchronously so HTTP returns immediately.
+    if magnet_hashes:
+        async def _bg_purge() -> None:
+            from backend.services import bt_client
+            from core.db.archive_state import delete_archive_states
+
+            sem = asyncio.Semaphore(8)
+            purged = 0
+            absent = 0
+            failures: list[str] = []
+
+            async def _purge_one(hash_str: str) -> None:
+                nonlocal purged, absent
+                async with sem:
+                    try:
+                        if bt_client.is_enabled():
+                            res = await bt_client.purge_hash(hash_str)
+                            if res.get("l1_deleted") or res.get("l3_deleted"):
+                                purged += 1
+                            elif res.get("l1_already_absent"):
+                                absent += 1
+                        else:
+                            if await asyncio.to_thread(engine.remove_torrent, hash_str):
+                                purged += 1
+                            else:
+                                absent += 1
+                    except Exception as e:  # noqa: BLE001 - reported, never fatal
+                        failures.append(f"{hash_str[:12]}...: {e}")
+
+            await asyncio.gather(*(_purge_one(h) for h in magnet_hashes))
+            log.info(
+                f"delete_star: purged {purged}/{len(magnet_hashes)} cached torrent(s) for {code}"
+                f" (already absent: {absent})"
+            )
+            if failures:
+                log.warning(
+                    f"delete_star: {len(failures)} purge failure(s) for {code}: "
+                    + "; ".join(failures[:5])
+                    + (" …" if len(failures) > 5 else "")
+                )
+            try:
+                removed_arch = await db_write(delete_archive_states, magnet_hashes)
+                if removed_arch:
+                    log.info(f"delete_star: removed {removed_arch} archive_state row(s) for {code}")
+            except Exception as e:
+                log.warning(f"delete_star: failed to clean archive_state for {code}: {e}")
+
+        asyncio.create_task(_bg_purge())
+
+    return {
+        "code": code,
+        "name": target.get("name") or code,
+        "deleted": True,
+        "deleted_id": deleted_id,
+    }
 
 
 # ── Like Title ──────────────────────────────────────────────────────

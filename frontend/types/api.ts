@@ -241,3 +241,26 @@ export interface FileVaultUnlockResponse {
   kind: 'file' | 'dir'
   kdf_salt: string
 }
+
+export interface DeletedStarItem {
+  id: number
+  code: string
+  name: string
+  jp?: string
+  handle?: string
+  star_page_url?: string
+  titles_count: number
+  cover_url?: string | null
+  deleted_at: string | null
+  restored_at: string | null
+  already_followed?: boolean
+}
+
+export interface TitleComment {
+  id: number
+  code: string
+  star_code?: string | null
+  content: string
+  color?: string | null
+  created_at: string | null
+}

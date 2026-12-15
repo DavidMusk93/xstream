@@ -10,14 +10,17 @@ import {
  *
  * - Pointer (mouse & touch): direct 1:1 tracking, rubber-band resistance at bounds,
  *   critically damped glide on release, strictly 1 slide per swipe/flick.
+ *   Window-level pointerup/pointercancel/blur guards ensure a lost touch or
+ *   OS edge-swipe never leaves `activePointer` deadlocked.
  * - Trackpad / Wheel (incl. Shift+Wheel for mice): live damped visual peek while
- *   accumulating, instantaneous single-step commit, then inertia-aware lockout so
- *   macOS/Windows momentum tails never double-step.
+ *   accumulating, instantaneous single-step commit, then bounded inertia-aware
+ *   lockout so momentum tails never double-step and continuous scrolls never wedge.
  */
 
 const LOCK_SLOP = 8
-const WHEEL_IDLE_MS = 260
-const GESTURE_COOLDOWN_MS = 260
+const WHEEL_IDLE_MS = 220
+const WHEEL_MAX_LOCK_MS = 480
+const GESTURE_COOLDOWN_MS = 180
 const WHEEL_PEEK_FACTOR = 0.42
 const WHEEL_PEEK_MAX_PX = 88
 
@@ -54,6 +57,7 @@ export function useHeroStepGesture(opts: {
   let activePointer: number | null = null
   let captureEl: HTMLElement | null = null
   let gestureLockUntil = 0
+  let windowBound = false
 
   let wheelAcc = 0
   let wheelLocked = false
@@ -91,6 +95,22 @@ export function useHeroStepGesture(opts: {
     opts.setDragTranslate(0)
   }
 
+  function unbindWindowGuards() {
+    if (!windowBound || typeof window === 'undefined') return
+    windowBound = false
+    window.removeEventListener('pointerup', onWindowPointerEnd, true)
+    window.removeEventListener('pointercancel', onWindowPointerEnd, true)
+    window.removeEventListener('blur', onWindowBlur)
+  }
+
+  function bindWindowGuards() {
+    if (windowBound || typeof window === 'undefined') return
+    windowBound = true
+    window.addEventListener('pointerup', onWindowPointerEnd, true)
+    window.addEventListener('pointercancel', onWindowPointerEnd, true)
+    window.addEventListener('blur', onWindowBlur)
+  }
+
   function releaseCapture() {
     if (captureEl != null && activePointer != null) {
       try {
@@ -101,6 +121,53 @@ export function useHeroStepGesture(opts: {
     }
     captureEl = null
     activePointer = null
+    unbindWindowGuards()
+  }
+
+  function abortActivePointer() {
+    const wasHorizontal = axis === 'h'
+    const dx = pendingDragRaw
+    const finalClampedPx = pendingDragPx
+    const dt = Math.max(1, performance.now() - startT)
+
+    if (dragRaf) {
+      cancelAnimationFrame(dragRaf)
+      dragRaf = 0
+    }
+    releaseCapture()
+    axis = null
+
+    if (wasHorizontal && opts.onDragRelease) {
+      const dir = finalClampedPx === 0 ? null : swipeCommitDirection(dx, dt, opts.stageWidth())
+      opts.onDragRelease({
+        dx,
+        clampedDx: finalClampedPx,
+        dt,
+        dir,
+        done: () => {
+          dragging.value = false
+          clearDragVisual()
+        },
+      })
+    } else {
+      dragging.value = false
+      clearDragVisual()
+    }
+  }
+
+  function onWindowPointerEnd(e: PointerEvent) {
+    if (activePointer !== e.pointerId) return
+    if (e.type === 'pointerup') {
+      onPointerUp(e)
+    } else {
+      onPointerCancel(e)
+    }
+  }
+
+  function onWindowBlur() {
+    if (activePointer != null) {
+      abortActivePointer()
+    }
   }
 
   function stepOnce(delta: -1 | 1) {
@@ -116,11 +183,17 @@ export function useHeroStepGesture(opts: {
     const can = opts.canDrag ? opts.canDrag() : opts.canStep()
     if (!can || e.button !== 0) return
     if (!isHeroCoverGestureTarget(e.target)) return
-    if (activePointer != null) return
+
+    // If a previous touch/pointer was interrupted without firing up/cancel,
+    // cleanly settle it so the stage can NEVER wedge.
+    if (activePointer != null) {
+      abortActivePointer()
+    }
 
     if (wheelPeeking) {
       wheelPeeking = false
       wheelAcc = 0
+      dragging.value = false
       opts.setDragTranslate(0)
     }
 
@@ -132,8 +205,8 @@ export function useHeroStepGesture(opts: {
     pendingDragRaw = 0
     activePointer = e.pointerId
     captureEl = e.currentTarget as HTMLElement
-    // On mouse, capture pointer so drag continues smoothly outside the stage.
-    // On touch, native routing already keeps delivery to the initial target.
+    bindWindowGuards()
+
     if (e.pointerType === 'mouse') {
       try {
         captureEl.setPointerCapture(e.pointerId)
@@ -160,7 +233,7 @@ export function useHeroStepGesture(opts: {
       }
     }
     if (axis !== 'h') return
-    e.preventDefault()
+    if (e.cancelable) e.preventDefault()
     scheduleDrag(dx, clampDx(dx))
   }
 
@@ -177,7 +250,6 @@ export function useHeroStepGesture(opts: {
     }
     releaseCapture()
     axis = null
-    activePointer = null
 
     if (!wasHorizontal) {
       dragging.value = false
@@ -208,35 +280,7 @@ export function useHeroStepGesture(opts: {
 
   function onPointerCancel(e: PointerEvent) {
     if (activePointer !== e.pointerId) return
-    const dx = pendingDragRaw
-    const dt = Math.max(1, performance.now() - startT)
-    const finalClampedPx = pendingDragPx
-    const wasHorizontal = axis === 'h'
-
-    if (dragRaf) {
-      cancelAnimationFrame(dragRaf)
-      dragRaf = 0
-    }
-    releaseCapture()
-    axis = null
-    activePointer = null
-
-    if (wasHorizontal && opts.onDragRelease) {
-      const dir = finalClampedPx === 0 ? null : swipeCommitDirection(dx, dt, opts.stageWidth())
-      opts.onDragRelease({
-        dx,
-        clampedDx: finalClampedPx,
-        dt,
-        dir,
-        done: () => {
-          dragging.value = false
-          clearDragVisual()
-        },
-      })
-    } else {
-      dragging.value = false
-      clearDragVisual()
-    }
+    abortActivePointer()
   }
 
   function resetWheelIdle() {
@@ -278,7 +322,9 @@ export function useHeroStepGesture(opts: {
       const sameDir =
         wheelCommitDir !== 0 && Math.sign(delta) === Math.sign(wheelCommitDir)
       const sinceCommit = now - wheelCommitAt
-      const isNew = isNewWheelGesture(absDelta, wheelPrevAbsDelta, sameDir, sinceCommit)
+      const isNew =
+        sinceCommit >= WHEEL_MAX_LOCK_MS ||
+        isNewWheelGesture(absDelta, wheelPrevAbsDelta, sameDir, sinceCommit)
       wheelPrevAbsDelta = absDelta
       if (!isNew) {
         // Still absorbing momentum inertia tail from the previous swipe.
@@ -323,6 +369,7 @@ export function useHeroStepGesture(opts: {
   }
 
   onUnmounted(() => {
+    unbindWindowGuards()
     if (wheelIdleTimer) clearTimeout(wheelIdleTimer)
     if (dragRaf) cancelAnimationFrame(dragRaf)
     clearDragVisual()

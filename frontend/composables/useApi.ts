@@ -1,8 +1,10 @@
 import type {
   CreatorInjectResult,
+  DeletedStarItem,
   FilesConfigResponse,
   PlayDirectResponse,
   RecentPlay,
+  TitleComment,
   XInjectResult,
 } from '~/types/api'
 import { getTraceId, syncTraceIdFromResponse } from './useLogger'
@@ -91,7 +93,71 @@ export function useApi() {
       headers: _headers(),
     })
     syncTraceIdFromResponse(res)
-    return res._data
+    return res._data as { code: string; name?: string; deleted: boolean; deleted_id?: number | null }
+  }
+
+  async function listDeletedStars(opts?: { q?: string; includeRestored?: boolean; limit?: number }) {
+    const params = new URLSearchParams()
+    if (opts?.q) params.set('q', opts.q)
+    if (opts?.includeRestored === false) params.set('include_restored', 'false')
+    if (opts?.limit) params.set('limit', String(opts.limit))
+    const qs = params.toString()
+    const res = await $fetch.raw(`/api/stars/deleted${qs ? `?${qs}` : ''}`, {
+      baseURL: config.public.apiBase,
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { items: DeletedStarItem[]; total: number }
+  }
+
+  async function restoreDeletedStar(deletedId: number) {
+    const res = await $fetch.raw(`/api/stars/deleted/${deletedId}/restore`, {
+      baseURL: config.public.apiBase,
+      method: 'POST',
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { restored: boolean; already_active?: boolean; code: string; name: string; handle?: string }
+  }
+
+  async function dismissDeletedStar(deletedId: number) {
+    const res = await $fetch.raw(`/api/stars/deleted/${deletedId}`, {
+      baseURL: config.public.apiBase,
+      method: 'DELETE',
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { id: number; removed: boolean }
+  }
+
+  async function listTitleComments(code: string) {
+    const res = await $fetch.raw(`/api/comments?code=${encodeURIComponent(code)}`, {
+      baseURL: config.public.apiBase,
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return (res._data as { items: TitleComment[] }).items ?? []
+  }
+
+  async function addTitleComment(payload: { code: string; star_code?: string; content: string; color?: string }) {
+    const res = await $fetch.raw('/api/comments', {
+      baseURL: config.public.apiBase,
+      method: 'POST',
+      headers: _headers(),
+      body: payload,
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as TitleComment
+  }
+
+  async function deleteTitleComment(commentId: number) {
+    const res = await $fetch.raw(`/api/comments/${commentId}`, {
+      baseURL: config.public.apiBase,
+      method: 'DELETE',
+      headers: _headers(),
+    })
+    syncTraceIdFromResponse(res)
+    return res._data as { id: number; deleted: boolean }
   }
 
   async function likeTitle(code: string, liked: boolean) {
@@ -215,6 +281,12 @@ export function useApi() {
     pauseTorrent,
     resumeTorrent,
     deleteStar,
+    listDeletedStars,
+    restoreDeletedStar,
+    dismissDeletedStar,
+    listTitleComments,
+    addTitleComment,
+    deleteTitleComment,
     likeTitle,
     getSyncStatus,
     playDirect,

@@ -14,6 +14,13 @@ export function heroSrc(t: Title): string {
   return `/api/cover/${t.code}`
 }
 
+export function heroSrcWithRetry(t: Title, attempt: number): string {
+  const base = heroSrc(t)
+  if (attempt <= 0) return base
+  const sep = base.includes('?') ? '&' : '?'
+  return `${base}${sep}_r=${attempt}`
+}
+
 export function heroSrcTier(t: Title): 'mid' | 'thumb' | 'full' | 'api' {
   if (t.cover_mid_url) return 'mid'
   if (t.cover_thumb_url) return 'thumb'
@@ -34,6 +41,49 @@ export function heroSrcset(t: Title): string | undefined {
 const ready = new Set<string>()
 const inflight = new Map<string, Promise<void>>()
 
+// Cap concurrent background image prefetches so high-RTT / lossy direct links
+// (no proxy over HTTP/2) never suffer head-of-line blocking from dozens of
+// competing 100KB cover downloads.
+const MAX_PREFETCH_CONCURRENCY = 2
+const MAX_QUEUE_LEN = 12
+let activePrefetches = 0
+interface QueueJob {
+  code: string
+  url: string
+  resolve: () => void
+}
+const prefetchQueue: QueueJob[] = []
+
+function pumpPrefetchQueue() {
+  while (activePrefetches < MAX_PREFETCH_CONCURRENCY && prefetchQueue.length > 0) {
+    const job = prefetchQueue.shift()!
+    if (ready.has(job.code)) {
+      inflight.delete(job.code)
+      job.resolve()
+      continue
+    }
+    activePrefetches++
+    const img = new Image()
+    img.decoding = 'async'
+    const finish = (ok: boolean) => {
+      activePrefetches = Math.max(0, activePrefetches - 1)
+      if (ok) ready.add(job.code)
+      inflight.delete(job.code)
+      job.resolve()
+      pumpPrefetchQueue()
+    }
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => finish(true)).catch(() => finish(true))
+      } else {
+        finish(true)
+      }
+    }
+    img.onerror = () => finish(false)
+    img.src = job.url
+  }
+}
+
 export function isHeroCoverReady(code: string): boolean {
   return ready.has(code.toUpperCase())
 }
@@ -42,13 +92,7 @@ export function markHeroCoverReady(code: string) {
   ready.add(code.toUpperCase())
 }
 
-function prefetchUrl(url: string) {
-  const img = new Image()
-  img.decoding = 'async'
-  img.src = url
-}
-
-function prefetchHeroCoverMid(t: Title): Promise<void> {
+function enqueuePrefetch(t: Title, priority: 'high' | 'low'): Promise<void> {
   const code = t.code.toUpperCase()
   if (ready.has(code)) return Promise.resolve()
   const existing = inflight.get(code)
@@ -56,43 +100,39 @@ function prefetchHeroCoverMid(t: Title): Promise<void> {
 
   const url = heroSrc(t)
   const p = new Promise<void>((resolve) => {
-    const img = new Image()
-    img.decoding = 'async'
-    img.src = url
-    const done = () => {
-      ready.add(code)
-      inflight.delete(code)
-      resolve()
+    const job: QueueJob = { code, url, resolve }
+    if (priority === 'high') {
+      prefetchQueue.unshift(job)
+    } else {
+      prefetchQueue.push(job)
     }
-    img.onload = () => {
-      if (typeof img.decode === 'function') {
-        img.decode().then(done).catch(done)
-      } else {
-        done()
-      }
+    // Drop oldest low-priority tail jobs when user scrolls rapidly across shelves.
+    while (prefetchQueue.length > MAX_QUEUE_LEN) {
+      const dropped = prefetchQueue.pop()!
+      inflight.delete(dropped.code)
+      dropped.resolve()
     }
-    img.onerror = () => {
-      inflight.delete(code)
-      resolve()
-    }
+    pumpPrefetchQueue()
   })
   inflight.set(code, p)
   return p
 }
 
-/** Warm thumb first (instant LQIP), then mid/full decode cache. */
-export function prefetchHeroCover(t: Title | null | undefined): Promise<void> {
+/** Warm mid/full decode cache with bounded concurrency (high priority for active/peeked). */
+export function prefetchHeroCover(
+  t: Title | null | undefined,
+  priority: 'high' | 'low' = 'high',
+): Promise<void> {
   if (!t?.code) return Promise.resolve()
-  const lqip = heroLqipSrc(t)
-  if (lqip) prefetchUrl(lqip)
-  return prefetchHeroCoverMid(t)
+  return enqueuePrefetch(t, priority)
 }
 
-export function prefetchHeroNeighbors(titles: Title[], index: number, radius = 3) {
+export function prefetchHeroNeighbors(titles: Title[], index: number, radius = 2) {
   if (!titles.length) return
-  prefetchHeroCover(titles[index])
+  void prefetchHeroCover(titles[index], 'high')
   for (let d = 1; d <= radius; d++) {
-    prefetchHeroCover(titles[index - d])
-    prefetchHeroCover(titles[index + d])
+    const prio: 'high' | 'low' = d === 1 ? 'high' : 'low'
+    void prefetchHeroCover(titles[index + d], prio)
+    void prefetchHeroCover(titles[index - d], prio)
   }
 }

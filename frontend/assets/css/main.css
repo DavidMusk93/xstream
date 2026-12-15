@@ -320,23 +320,16 @@ textarea:focus-visible {
   transition-delay: 0s;
 }
 
-/* Scroll reveal (v-reveal): rise + unblur once, staggered via
-   --reveal-delay. Blur only from sm: — it is costly on phones. */
+/* Scroll reveal (v-reveal): compositor-only opacity + rise (no blur repaint). */
 .reveal {
   opacity: 0;
-  transform: translateY(14px);
-  transition: opacity 0.9s var(--ease-out), transform 0.9s var(--ease-out), filter 0.9s var(--ease-out);
+  transform: translateY(10px);
+  transition: opacity 0.45s var(--ease-out), transform 0.45s var(--ease-out);
   transition-delay: var(--reveal-delay, 0s);
-}
-@media (min-width: 640px) {
-  .reveal {
-    filter: blur(4px);
-  }
 }
 .reveal.is-revealed {
   opacity: 1;
   transform: none;
-  filter: none;
 }
 
 /* Home shelves: hairline + short breath between stars (Apple — not margin stacks). */
@@ -350,23 +343,16 @@ textarea:focus-visible {
   }
 }
 
-/* Shelf scroll focus: the band-aligned star stays full; siblings soften. */
+/* Shelf scroll focus: compositor-only opacity softening (no full-section blur). */
 @media (min-width: 640px) {
   .star-section {
-    transition:
-      opacity 0.55s var(--ease-out),
-      transform 0.55s var(--ease-out),
-      filter 0.55s var(--ease-out);
+    transition: opacity 0.35s var(--ease-out);
   }
   .star-section.scroll-dim:not(.scroll-focus) {
-    opacity: 0.62;
-    transform: translateY(10px) scale(0.992);
-    filter: blur(1px) saturate(0.88);
+    opacity: 0.72;
   }
   .star-section.scroll-focus {
     opacity: 1;
-    transform: none;
-    filter: none;
   }
 }
 
@@ -494,9 +480,20 @@ textarea:focus-visible {
     translate3d(calc(var(--track-base, 0px) + var(--drag-x, 0px)), 0, 0)
     skewX(var(--drag-skew, 0deg));
 }
+/* Hero dark cinema matte: eliminates light letterbox bars on non-1.50 covers
+   while preserving strict natural aspect ratio (object-contain, never crop). */
+.hero-matte {
+  background:
+    radial-gradient(
+      ellipse 80% 70% at 50% 50%,
+      rgba(var(--aura-deep-rgb, 48, 32, 40), 0.38) 0%,
+      #141416 78%
+    );
+}
+
 /* Smooth horizontal glide — directional elastic recoil lives on .hero-stage */
 .hero-track-anim {
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Unidirectional horizontal recoil matching gesture direction (zero Y squash) */
@@ -716,20 +713,19 @@ textarea:focus-visible {
   animation: heart-sensual 0.45s var(--ease-bounce) both;
 }
 
-/* Editorial headline and caption crossfade on hero title switch */
+/* Editorial headline and caption crossfade on hero title switch (fast, non-blocking) */
 .editorial-swap-enter-active {
-  transition: opacity 0.28s var(--ease-spring), transform 0.32s var(--ease-spring);
+  transition: opacity 0.16s var(--ease-out), transform 0.18s var(--ease-spring);
 }
 .editorial-swap-leave-active {
-  transition: opacity 0.14s ease, transform 0.14s ease;
+  transition: opacity 0.08s ease;
 }
 .editorial-swap-enter-from {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(4px);
 }
 .editorial-swap-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
 /* Page-load entrance for server-rendered content (runs from first paint,

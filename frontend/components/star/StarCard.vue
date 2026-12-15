@@ -169,7 +169,7 @@
       <div v-if="activeTitle" class="relative z-10 grid gap-6 sm:gap-8 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:gap-12">
         <div
           ref="heroStageRef"
-          class="hero-stage group/hero relative w-full max-w-[760px] rounded-[22px] overflow-hidden bg-fill shadow-[0_30px_60px_-34px_rgba(0,0,0,0.5)] touch-pan-y select-none outline-none"
+          class="hero-stage hero-matte group/hero relative w-full max-w-[760px] rounded-[22px] overflow-hidden shadow-[0_30px_60px_-34px_rgba(0,0,0,0.5)] touch-pan-y select-none outline-none"
           :class="{
             'controls-shown': controlsShown,
             'hero-recoil-left': recoilDir === 'left',
@@ -180,6 +180,7 @@
           role="group"
           :aria-label="`${activeTitle.code} cover, swipe or use arrow keys to browse titles`"
           @keydown="onHeroKeydown"
+          @pointerenter="cacheHeroStageRect"
           @pointermove="onStageGlintMove"
         >
           <!-- 波光粼粼 — sunlit water mirror glint + directional caustic ripple on slide -->
@@ -195,7 +196,7 @@
           />
           <div
             ref="heroFrameRef"
-            class="hero-frame relative w-full aspect-[3/2] bg-fill overflow-hidden touch-pan-y select-none"
+            class="hero-frame hero-matte relative w-full aspect-[800/538] overflow-hidden touch-pan-y select-none"
             :class="{
               'hero-dragging-h': dragging,
               'sm:cursor-grab sm:active:cursor-grabbing': total > 1,
@@ -216,7 +217,7 @@
               <div
                 v-for="{ title, idx } in windowedHeroSlides"
                 :key="title.code"
-                class="hero-cell relative shrink-0 h-full overflow-hidden bg-fill"
+                class="hero-cell hero-matte relative shrink-0 h-full overflow-hidden"
                 :style="heroCellStyle"
                 :aria-hidden="idx !== displayIndex"
               >
@@ -231,8 +232,8 @@
                 />
                 <img
                   v-if="title.cover_url && !heroErrors[title.code]"
-                  :src="heroSrc(title)"
-                  :srcset="heroSrcset(title)"
+                  :src="heroSrcWithRetry(title, heroRetryCount[title.code] || 0)"
+                  :srcset="(heroRetryCount[title.code] || 0) === 0 ? heroSrcset(title) : undefined"
                   sizes="(min-width: 1280px) 740px, (min-width: 1024px) 60vw, (min-width: 808px) 760px, calc(100vw - 32px)"
                   :alt="idx === displayIndex ? title.code : ''"
                   :fetchpriority="idx === displayIndex && eagerHero ? 'high' : 'low'"
@@ -243,18 +244,30 @@
                   :class="slideHeroImgClass(title, idx)"
                   :ref="(el) => bindHeroImgEl(title, el as HTMLImageElement | null)"
                   @load="(e) => onHeroSlideLoad(title, e)"
-                  @error="heroErrors[title.code] = true"
+                  @error="onHeroSlideError(title)"
                 />
                 <div
                   v-else-if="!title.cover_url || heroErrors[title.code]"
-                  class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center"
+                  class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-white/80"
                 >
-                  <span class="text-[19px] font-semibold text-foreground/50">{{ title.code }}</span>
-                  <span class="mt-1.5 text-[14px] text-foreground-muted/70 line-clamp-3">{{ title.title }}</span>
+                  <span class="text-[19px] font-semibold">{{ title.code }}</span>
+                  <span class="mt-1.5 text-[14px] text-white/55 line-clamp-3">{{ title.title }}</span>
+                  <button
+                    v-if="title.cover_url"
+                    type="button"
+                    data-hero-chrome
+                    class="mt-3 px-3.5 py-1.5 rounded-full text-[12px] font-medium bg-white/15 hover:bg-white/25 text-white transition"
+                    @click.stop="retryHeroCover(title.code)"
+                  >
+                    Retry cover
+                  </button>
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- Live danmaku comments scrolling over the active cover (pointer-events-none) -->
+          <HeroDanmaku :code="activeTitle.code" :active="!!activeInView" />
 
           <!-- Stepping lives on the cover itself: revealed by hover / focus
                on desktop, briefly by a swipe on touch -->
@@ -371,6 +384,99 @@
                     <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
                   </svg>
                 </button>
+
+                <!-- Comments & live danmaku trigger -->
+                <div ref="commentPopoverRoot" class="relative">
+                  <button
+                    type="button"
+                    class="action relative bg-black/[0.05] text-foreground hover:bg-black/[0.08] hover:-translate-y-1 hover:scale-[1.04]"
+                    :data-tip="activeComments.length ? `${activeComments.length} comment${activeComments.length === 1 ? '' : 's'}` : 'Danmaku comment'"
+                    aria-label="Comments & danmaku"
+                    :aria-expanded="commentOpen"
+                    @click="toggleCommentPanel"
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                    </svg>
+                    <span
+                      v-if="activeComments.length > 0"
+                      class="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-accent text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-sm"
+                    >{{ activeComments.length > 99 ? '99+' : activeComments.length }}</span>
+                  </button>
+
+                  <Transition name="pop">
+                    <div
+                      v-if="commentOpen"
+                      class="popover absolute right-0 sm:left-0 sm:right-auto bottom-full mb-3 w-[300px] sm:w-[340px] p-4 z-40 origin-bottom-right sm:origin-bottom-left text-left"
+                    >
+                      <div class="flex items-center justify-between gap-2 mb-3">
+                        <span class="text-[13px] font-semibold text-foreground truncate">
+                          {{ activeTitle.code }} · Danmaku
+                        </span>
+                        <button
+                          type="button"
+                          class="text-[11px] font-semibold px-2.5 py-1 rounded-full transition"
+                          :class="danmakuEnabled ? 'bg-accent/12 text-accent' : 'bg-black/[0.06] text-foreground-muted'"
+                          @click="toggleDanmaku"
+                        >
+                          {{ danmakuEnabled ? '弹幕 ON' : '弹幕 OFF' }}
+                        </button>
+                      </div>
+
+                      <form class="space-y-2" @submit.prevent="submitComment">
+                        <div class="flex items-center gap-1.5">
+                          <input
+                            v-model="commentDraft"
+                            type="text"
+                            maxlength="120"
+                            placeholder="发一条弹幕评论…"
+                            class="field !h-9 !px-3 !text-[13px] !rounded-xl flex-1"
+                            :disabled="postingComment"
+                          />
+                          <button
+                            type="submit"
+                            class="btn btn-primary !h-9 !px-3.5 !text-[12px]"
+                            :disabled="postingComment || !commentDraft.trim()"
+                          >
+                            {{ postingComment ? '…' : 'Send' }}
+                          </button>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-[10px] uppercase tracking-wider text-foreground-muted/70 mr-1">Color</span>
+                          <button
+                            v-for="c in DANMAKU_COLORS"
+                            :key="c"
+                            type="button"
+                            class="w-4 h-4 rounded-full ring-1 ring-black/15 transition-transform"
+                            :class="commentColor === c ? 'scale-125 ring-2 ring-foreground' : ''"
+                            :style="{ backgroundColor: c }"
+                            :aria-label="`Color ${c}`"
+                            @click="commentColor = c"
+                          />
+                        </div>
+                      </form>
+
+                      <div class="mt-3 max-h-40 overflow-y-auto space-y-1.5">
+                        <p v-if="activeComments.length === 0" class="text-[12px] text-foreground-muted/75 py-2 text-center">
+                          No comments yet — send the first danmaku!
+                        </p>
+                        <div
+                          v-for="c in activeComments"
+                          :key="c.id"
+                          class="flex items-start justify-between gap-2 rounded-xl bg-black/[0.03] px-2.5 py-1.5 text-[12px]"
+                        >
+                          <span class="text-foreground break-words leading-snug">{{ c.content }}</span>
+                          <button
+                            type="button"
+                            class="text-foreground-muted/60 hover:text-danger shrink-0 text-[11px] px-1"
+                            title="Delete comment"
+                            @click="onDeleteComment(c.id)"
+                          >✕</button>
+                        </div>
+                      </div>
+                    </div>
+                  </Transition>
+                </div>
               </div>
             </div>
         </div>
@@ -505,6 +611,7 @@ import {
 import {
   heroLqipSrc,
   heroSrc,
+  heroSrcWithRetry,
   heroSrcset,
   heroSrcTier,
   isHeroCoverReady,
@@ -516,11 +623,12 @@ import {
 const props = defineProps<{
   star: Star
   index?: number
+  activeInView?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'play', magnet: string, code: string, starCode: string): void
-  (e: 'deleted', code: string): void
+  (e: 'deleted', payload: { code: string; name: string; deletedId?: number | null }): void
   (e: 'social', code: string): void
 }>()
 
@@ -653,6 +761,61 @@ async function saveProfile() {
 }
 const { likeTitle, deleteStar, getTitleMagnet } = useApi()
 const { getCacheTier } = useCacheTiers()
+const {
+  danmakuEnabled,
+  toggleDanmaku,
+  getComments,
+  loadComments,
+  postComment,
+  removeComment,
+} = useComments()
+
+const DANMAKU_COLORS = ['#FFFFFF', '#FF6B8A', '#7DD3FC', '#FDE047', '#6EE7B7']
+const commentOpen = ref(false)
+const commentPopoverRoot = ref<HTMLElement | null>(null)
+const commentDraft = ref('')
+const commentColor = ref('#FFFFFF')
+const postingComment = ref(false)
+useDismiss(commentOpen, commentPopoverRoot)
+
+const activeComments = computed(() => getComments(activeTitle.value?.code))
+
+function toggleCommentPanel() {
+  commentOpen.value = !commentOpen.value
+  if (commentOpen.value && activeTitle.value?.code) {
+    void loadComments(activeTitle.value.code)
+  }
+}
+
+async function submitComment() {
+  const code = activeTitle.value?.code
+  const text = commentDraft.value.trim()
+  if (!code || !text || postingComment.value) return
+  postingComment.value = true
+  try {
+    await postComment({
+      code,
+      star_code: props.star.code,
+      content: text,
+      color: commentColor.value,
+    })
+    commentDraft.value = ''
+  } catch (e: any) {
+    logError('comment', `postComment ${code} failed: ${e?.message || e}`)
+  } finally {
+    postingComment.value = false
+  }
+}
+
+async function onDeleteComment(commentId: number) {
+  const code = activeTitle.value?.code
+  if (!code) return
+  try {
+    await removeComment(code, commentId)
+  } catch (e: any) {
+    logError('comment', `removeComment ${commentId} failed: ${e?.message || e}`)
+  }
+}
 
 const id = computed(() => props.star.code.toLowerCase())
 
@@ -734,16 +897,34 @@ function triggerDirectionalRecoil(dir: -1 | 1) {
   })
 }
 
-function onStageGlintMove(e: PointerEvent) {
-  if (e.pointerType !== 'mouse') return
+let cachedStageRect: DOMRect | null = null
+let glintRaf = 0
+let glintClientX = 0
+let glintClientY = 0
+
+function cacheHeroStageRect() {
+  cachedStageRect = heroStageRef.value?.getBoundingClientRect() ?? null
+}
+
+function flushStageGlint() {
+  glintRaf = 0
   const el = heroStageRef.value
-  if (!el) return
-  const rect = el.getBoundingClientRect()
-  if (!rect.width || !rect.height) return
-  const x = ((e.clientX - rect.left) / rect.width) * 100
-  const y = ((e.clientY - rect.top) / rect.height) * 100
+  const rect = cachedStageRect
+  if (!el || !rect || !rect.width || !rect.height) return
+  const x = ((glintClientX - rect.left) / rect.width) * 100
+  const y = ((glintClientY - rect.top) / rect.height) * 100
   el.style.setProperty('--glint-x', `${x.toFixed(1)}%`)
   el.style.setProperty('--glint-y', `${y.toFixed(1)}%`)
+}
+
+function onStageGlintMove(e: PointerEvent) {
+  if (e.pointerType !== 'mouse') return
+  if (!cachedStageRect) cacheHeroStageRect()
+  glintClientX = e.clientX
+  glintClientY = e.clientY
+  if (!glintRaf) {
+    glintRaf = requestAnimationFrame(flushStageGlint)
+  }
 }
 
 /** Compositor-only offset + liquid shear while dragging — never touches reactive state per frame. */
@@ -765,6 +946,7 @@ function setHeroDragTranslate(px: number) {
 
 function measureHeroStage() {
   heroSlideWidth.value = heroFrameRef.value?.clientWidth ?? 0
+  cachedStageRect = null
   setHeroDragTranslate(0)
 }
 
@@ -789,7 +971,7 @@ let heroPaintMeta: { code: string; cacheHit: boolean } | null = null
 function armStepLock(cacheHit: boolean) {
   stepAnimLock.value = true
   if (stepAnimTimer) clearTimeout(stepAnimTimer)
-  const ms = cacheHit ? HERO_TRACK_MS - 40 : HERO_TRACK_MS + 40
+  const ms = cacheHit ? 140 : 200
   stepAnimTimer = setTimeout(() => {
     stepAnimLock.value = false
     stepAnimTimer = null
@@ -914,10 +1096,6 @@ function onWheelAccumulate(acc: number) {
 }
 
 function onHeroPointerDown(e: PointerEvent) {
-  const el = heroTrackRef.value
-  if (el) {
-    el.classList.remove('hero-track-anim')
-  }
   onPointerDown(e)
 }
 
@@ -931,8 +1109,6 @@ function onHeroDragRelease({
   dir: number | null
   done: () => void
 }) {
-  const el = heroTrackRef.value
-  const w = heroSlideWidth.value
   const curIdx = activeIndex.value
   let targetIdx = curIdx
   if (dir !== null && dir !== 0) {
@@ -942,19 +1118,15 @@ function onHeroDragRelease({
 
   ensureHeroIndexInWindow(targetIdx)
 
-  if (el && w) {
-    const targetBase = -targetIdx * w
-    el.classList.add('hero-track-anim')
-    el.style.setProperty('--track-base', `${targetBase}px`)
-    el.style.removeProperty('--drag-x')
-  }
+  // Always clear drag visual & exit dragging state first so Vue's reactive
+  // `:class="{ 'hero-track-anim': !dragging }"` and `:style="heroTrackStyle"`
+  // drive the glide transition cleanly without DOM/Vue style races.
+  done()
 
   if (canCommit) {
     goToIndex(targetIdx, { fromChrome: true, smoothThumb: true })
     showControlsBriefly()
   }
-
-  done()
 }
 
 const {
@@ -1037,6 +1209,43 @@ function syncHeroFromThumbScroll() {
 }
 
 const heroErrors = ref<Record<string, boolean>>({})
+const heroRetryCount = ref<Record<string, number>>({})
+const heroRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function onHeroSlideError(t: Title) {
+  const code = t.code
+  const attempts = heroRetryCount.value[code] ?? 0
+  if (attempts < 2) {
+    const delay = attempts === 0 ? 800 : 2200
+    const prev = heroRetryTimers.get(code)
+    if (prev) clearTimeout(prev)
+    heroRetryTimers.set(
+      code,
+      setTimeout(() => {
+        heroRetryTimers.delete(code)
+        heroRetryCount.value = { ...heroRetryCount.value, [code]: attempts + 1 }
+      }, delay),
+    )
+    return
+  }
+  heroErrors.value = { ...heroErrors.value, [code]: true }
+}
+
+function retryHeroCover(code: string) {
+  const prev = heroRetryTimers.get(code)
+  if (prev) {
+    clearTimeout(prev)
+    heroRetryTimers.delete(code)
+  }
+  const nextErrors = { ...heroErrors.value }
+  delete nextErrors[code]
+  heroErrors.value = nextErrors
+  heroRetryCount.value = {
+    ...heroRetryCount.value,
+    [code]: (heroRetryCount.value[code] ?? 0) + 1,
+  }
+}
+
 const thumbErrors = ref<Record<string, boolean>>({})
 const thumbReadyTick = ref(0)
 const thumbSrcMap = reactive<Record<string, string>>({})
@@ -1272,12 +1481,24 @@ onMounted(() => {
     rowResizeObserver = new ResizeObserver(measureRow)
     rowResizeObserver.observe(rowRef.value)
   }
-  prefetchHeroNeighbors(props.star.titles ?? [], activeIndex.value)
+  if (eagerHero.value || props.activeInView) {
+    prefetchHeroNeighbors(props.star.titles ?? [], activeIndex.value)
+  }
 })
+
+watch(
+  () => props.activeInView,
+  (active) => {
+    if (active) {
+      prefetchHeroNeighbors(props.star.titles ?? [], activeIndex.value)
+    }
+  },
+)
 
 onUnmounted(() => {
   rowResizeObserver?.disconnect()
   heroResizeObserver?.disconnect()
+  if (glintRaf) cancelAnimationFrame(glintRaf)
   if (rowScrollRaf) cancelAnimationFrame(rowScrollRaf)
   if (thumbScrollIdleTimer) clearTimeout(thumbScrollIdleTimer)
   if (heroIdleTimer) clearTimeout(heroIdleTimer)
@@ -1285,6 +1506,8 @@ onUnmounted(() => {
   if (controlsTimer) clearTimeout(controlsTimer)
   if (stepAnimTimer) clearTimeout(stepAnimTimer)
   if (recoilTimer) clearTimeout(recoilTimer)
+  for (const timer of heroRetryTimers.values()) clearTimeout(timer)
+  heroRetryTimers.clear()
 })
 const copied = ref(false)
 const likingCodes = ref<Set<string>>(new Set())
@@ -1393,13 +1616,17 @@ async function copyMagnet() {
 const deleting = ref(false)
 
 async function onDelete() {
-  if (!confirm(`Delete star "${props.star.name}" and all associated title data?\n(Cache files will be preserved)`)) {
+  if (!confirm(`Delete star "${props.star.name}" and all associated title data?\n(Can be restored anytime from Delete Replay)`)) {
     return
   }
   deleting.value = true
   try {
-    await deleteStar(props.star.code)
-    emit('deleted', props.star.code)
+    const res = await deleteStar(props.star.code)
+    emit('deleted', {
+      code: props.star.code,
+      name: res?.name || props.star.name,
+      deletedId: res?.deleted_id ?? null,
+    })
   } catch (e: any) {
     alert(e?.message || 'Delete failed')
   } finally {
