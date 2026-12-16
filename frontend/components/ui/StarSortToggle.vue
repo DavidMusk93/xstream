@@ -41,6 +41,20 @@
       <span>Liked</span>
       <span v-if="likedCount && likedCount > 0" class="tabular-nums opacity-80">{{ likedCount }}</span>
     </button>
+    <button
+      type="button"
+      role="radio"
+      class="h-7 px-2.5 rounded-full text-[12px] font-medium transition-all duration-300 ease-spring active:scale-[0.95] active:duration-100 inline-flex items-center gap-1"
+      :class="model === 'replay'
+        ? 'bg-foreground text-white shadow-[0_2px_8px_rgba(0,0,0,0.16)] scale-[1.02]'
+        : 'text-foreground-muted hover:text-foreground hover:bg-black/[0.05] hover:scale-[1.01]'"
+      :aria-checked="model === 'replay' ? 'true' : 'false'"
+      title="Deleted stars — sync latest works and restore"
+      @click="model = 'replay'"
+    >
+      <span>Replay</span>
+      <span v-if="replayCount && replayCount > 0" class="tabular-nums opacity-80">{{ replayCount }}</span>
+    </button>
   </span>
 </template>
 
@@ -49,6 +63,7 @@ import type { StarSort } from '~/utils/starSort'
 
 defineProps<{
   likedCount?: number
+  replayCount?: number
 }>()
 
 const model = defineModel<StarSort>({ required: true })

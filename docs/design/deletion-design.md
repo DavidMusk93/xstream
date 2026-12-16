@@ -201,13 +201,16 @@ def gc_orphaned_torrents(self, db_path: str) -> int:
 ## 6. Delete Replay (Recycle Bin)
 
 `delete_star` snapshots the star into `deleted_stars` before removal.
-The Delete Replay panel (`DeletedStarsPanel.vue`, at the bottom of the
-homepage) lists snapshots deduplicated by canonical actress identity
-(`core/db/deleted_stars.py`). It reuses the library's own expression —
-each deleted star renders as a `StarCard` shelf in replay mode (restore
-button replaces unfollow; like/aura/social hidden) — instead of a second
-hero engine. Works sync lazily per visible shelf (IntersectionObserver),
-so opening the panel never fans out into one ijav fetch per star:
+Replay is the fourth homepage view mode — a `Replay` pill next to
+Latest/Added/Liked in `StarSortToggle` (same pill language, with an
+unrestored-count badge like Liked) — not a separate sheet or page section.
+In replay mode the shelf area renders `DeletedStarsPanel.vue` instead of
+the library shelves: snapshots deduplicated by canonical actress identity
+(`core/db/deleted_stars.py`), each as a `StarCard` shelf in replay mode
+(restore button replaces unfollow; like/aura/social hidden). Works sync
+lazily per visible shelf (IntersectionObserver), so entering replay mode
+never fans out into one ijav fetch per star. The stat row follows the
+mode (Deleted / Titles then / Restored):
 
 ```text
 list view                     detail view (per star)
@@ -239,7 +242,7 @@ a permanent blank/broken cell.
 |---|---|
 | [`backend/routers/stars.py`](../../backend/routers/stars.py) | `delete_star` endpoint, delete-replay list/works/restore endpoints |
 | [`core/db/deleted_stars.py`](../../core/db/deleted_stars.py) | Replay snapshots, actress deduplication/merging |
-| [`frontend/components/star/DeletedStarsPanel.vue`](../../frontend/components/star/DeletedStarsPanel.vue) | Homepage replay panel (StarCard replay shelves + per-star sync) |
+| [`frontend/components/star/DeletedStarsPanel.vue`](../../frontend/components/star/DeletedStarsPanel.vue) | Replay-mode shelves (StarCard replay mode + per-star sync) |
 | [`core/db/crud.py`](../../core/db/crud.py) | `delete_star_by_code` transaction |
 | [`backend/services/torrent_engine.py`](../../backend/services/torrent_engine.py) | `remove_torrent`, `gc_orphaned_torrents`, `_enforce_cache_limit` |
 | [`backend/routers/cache.py`](../../backend/routers/cache.py) | `POST /api/cache/gc-orphans` and metrics endpoints |

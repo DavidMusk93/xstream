@@ -5,8 +5,8 @@ Verifies across the mobile UI:
 2. Aura / Palette bottom sheet opens strictly inside 390x844.
 3. Hero cover swipe advances & returns cleanly without freezing.
 4. Comment / Danmaku bottom sheet opens strictly inside 390x844.
-5. Delete Replay is a homepage panel reusing StarCard shelves (replay
-   mode): header button expands it, works sync lazily per visible card,
+5. Replay is the fourth homepage view mode (Latest/Added/Liked/Replay
+   pills) reusing StarCard shelves: works sync lazily per visible card,
    swipe/sync/restore affordances match the library shelves.
 
 Auto-skips if local frontend (:3000) or Playwright browser is unavailable.
@@ -119,14 +119,17 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         page.get_by_role("button", name="Close comments").click()
         sheet.wait_for(state="hidden", timeout=3000)
 
-        # 5. Delete Replay is a homepage panel reusing StarCard shelves (replay mode):
-        #    header button expands + scrolls to it, works sync lazily per visible card.
-        page.get_by_role("button", name="Delete replay", exact=True).click()
+        # 5. Replay is the fourth homepage view mode (Latest/Added/Liked/Replay pills):
+        #    same StarCard shelves, works sync lazily per visible card.
+        replay_pill = page.get_by_role("radio", name="Replay")
+        replay_pill.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(200)
+        replay_pill.click()
         panel = page.locator("[data-replay-panel]")
         panel.wait_for(state="visible", timeout=10000)
         pbox = panel.bounding_box()
         assert pbox is not None and pbox["x"] >= -0.5 and pbox["x"] + pbox["width"] <= 390.5, f"Replay panel overflowed viewport width: {pbox}"
-        # Panel is normal page flow — no body scroll lock (that was the sheet design)
+        # Replay is normal page flow — no body scroll lock (that was the sheet design)
         assert page.evaluate("getComputedStyle(document.body).position") != "fixed"
 
         first_card = page.locator("[data-replay-panel-card]").first
@@ -166,16 +169,18 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
             timeout=30000,
         )
 
-        # Collapse + reopen via header button (panel state/list preserved)
-        panel_toggle = panel.get_by_role("button", name="Delete Replay").first
-        panel_toggle.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
-        page.wait_for_timeout(300)
-        panel_toggle.click()
-        page.wait_for_timeout(300)
-        assert page.locator("[data-replay-panel-card]").first.is_hidden()
-        page.get_by_role("button", name="Delete replay", exact=True).click()
+        # Switch back to Latest (library shelves return), then Replay again (mode round-trip)
+        latest_pill = page.get_by_role("radio", name="Latest")
+        latest_pill.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(200)
+        latest_pill.click()
         page.wait_for_timeout(500)
-        assert page.locator("[data-replay-panel-card]").first.is_visible()
+        assert page.locator("[data-replay-panel-card]").first.is_hidden()
+        replay_pill.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(200)
+        replay_pill.click()
+        page.locator("[data-replay-panel-card]").first.wait_for(state="visible", timeout=10000)
+        page.locator("[data-replay-panel-card]").first.locator(".hero-frame").wait_for(state="visible", timeout=30000)
 
         # 6. Zero uncaught JS runtime errors across all mobile interactions
         assert not page_errors, f"Uncaught mobile page errors: {page_errors}"

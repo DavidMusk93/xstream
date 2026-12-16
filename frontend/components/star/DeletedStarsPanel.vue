@@ -1,46 +1,9 @@
 <template>
-  <section
-    id="deleted-replay-panel"
-    data-replay-panel
-    class="mt-24 sm:mt-32 scroll-mt-[calc(env(safe-area-inset-top)+116px)]"
-  >
-    <!-- Panel bar: collapsed by default; the header replay button expands
-         the panel and scrolls here. Shelves below reuse StarCard (replay
-         mode) — the homepage expression, not a second hero engine. -->
-    <div class="px-1">
-      <button
-        type="button"
-        class="w-full flex items-center gap-3 text-left group"
-        :aria-expanded="open"
-        @click="togglePanel"
-      >
-        <span class="w-10 h-10 rounded-full bg-black/[0.05] flex items-center justify-center shrink-0 text-foreground group-hover:bg-black/[0.08] transition-colors">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-        </span>
-        <span class="min-w-0 flex-1">
-          <span class="block text-[19px] font-bold text-foreground leading-tight">Delete Replay</span>
-          <span class="block mt-0.5 text-[12px] text-foreground-muted tabular-nums">
-            <template v-if="listLoaded">
-              {{ filteredItems.length }} deleted star{{ filteredItems.length === 1 ? '' : 's' }} · sync her latest works, restore to re-follow
-            </template>
-            <template v-else>Deleted stars — sync latest works, restore to re-follow</template>
-          </span>
-        </span>
-        <svg
-          width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
-          class="text-foreground-muted shrink-0 transition-transform duration-200"
-          :class="{ 'rotate-180': open }"
-        >
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </button>
-    </div>
-
-    <div v-if="open" class="mt-8">
+  <!-- Replay mode content: the fourth homepage shelf view (StarSortToggle
+       pill), rendered in place of the library shelves. Each deleted star
+       reuses StarCard (replay mode) — the homepage expression, not a
+       second hero engine. -->
+  <div data-replay-panel>
       <!-- Inline feedback banner -->
       <div
         v-if="actionNotice || actionError"
@@ -179,19 +142,15 @@
           />
         </article>
       </div>
-    </div>
-  </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import type { DeletedStarItem, DeletedStarWork, Star } from '~/types/api'
 
-const props = defineProps<{
-  open: boolean
-}>()
-
 const emit = defineEmits<{
-  (e: 'update:open', val: boolean): void
+  /** Deleted list changed (loaded/restored/dismissed) — parent refreshes its replay count/stats. */
+  (e: 'changed'): void
   (e: 'restored', payload: { code: string; name: string; handle?: string }): void
   (e: 'jump', code: string): void
   (e: 'play', magnet: string, code: string, starCode: string): void
@@ -330,6 +289,7 @@ onMounted(() => {
     { rootMargin: '700px 0px' },
   )
   for (const el of cardEls.values()) cardObserver.observe(el)
+  void fetchList(false)
 })
 
 onUnmounted(() => {
@@ -337,10 +297,6 @@ onUnmounted(() => {
   cardObserver = null
   cardEls.clear()
 })
-
-function togglePanel() {
-  emit('update:open', !props.open)
-}
 
 async function fetchList(force = false) {
   if (listLoaded.value && !force) return
@@ -350,19 +306,13 @@ async function fetchList(force = false) {
     const res = await listDeletedStars({ limit: 350, includeRestored: true })
     items.value = res.items ?? []
     listLoaded.value = true
+    emit('changed')
   } catch (e: any) {
     errorMsg.value = e?.data?.detail || e?.message || 'Failed to load delete history'
   } finally {
     loading.value = false
   }
 }
-
-watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) void fetchList(false)
-  },
-)
 
 const filteredItems = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -391,6 +341,7 @@ async function onRestore(code: string) {
       ? `${res.name} is already in your library`
       : `Restored ${res.name} — syncing titles…`
     emit('restored', { code: res.code, name: res.name, handle: res.handle })
+    emit('changed')
   } catch (e: any) {
     actionError.value = e?.data?.detail || e?.message || 'Restore failed'
   } finally {
@@ -404,6 +355,7 @@ async function onDismiss(item: DeletedStarItem) {
     await dismissDeletedStar(item.id)
     items.value = items.value.filter((x) => x.id !== item.id)
     delete worksById[item.id]
+    emit('changed')
   } catch (e: any) {
     actionError.value = e?.data?.detail || e?.message || 'Remove failed'
   }

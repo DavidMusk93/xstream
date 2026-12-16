@@ -27,13 +27,6 @@
         <button class="btn-icon" title="X posts" aria-label="X posts" @click="openSocial('')">
           <XGlyph class="w-[16px] h-[16px]" />
         </button>
-        <button class="btn-icon" title="Delete replay & restore" aria-label="Delete replay" @click="openReplayPanel">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-        </button>
         <EventPanel />
         <CachePanel :stars="displayStars" />
         <button
@@ -65,7 +58,7 @@
           <p class="eyebrow rise relative flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <span class="text-accent">00</span>
             <span>Your collection</span>
-            <StarSortToggle v-model="starSort" :liked-count="likedCount" />
+            <StarSortToggle v-model="starSort" :liked-count="likedCount" :replay-count="replayUnrestoredCount" />
             <span class="h-px w-10 bg-black/10 max-sm:hidden" aria-hidden="true" />
           </p>
           <h1 class="rise relative mt-3 text-[40px] sm:text-[56px] font-bold text-foreground leading-[1.02]" style="--rise-delay: 0.08s">
@@ -87,6 +80,16 @@
           </dl>
         </div>
 
+        <!-- Replay mode: deleted stars as StarCard shelves (fourth view
+             alongside Latest/Added/Liked, same shelf language) -->
+        <DeletedStarsPanel
+          v-if="starSort === 'replay'"
+          @changed="fetchReplayIndex"
+          @restored="onStarRestored"
+          @jump="(code) => { starSort = 'works'; revealStar(code, true) }"
+          @play="openVideo"
+        />
+        <template v-else>
         <!-- Loading skeletons -->
         <div v-if="pending">
           <div v-for="n in 2" :key="n" class="star-section">
@@ -154,14 +157,7 @@
           </div>
         </div>
 
-        <!-- Delete Replay panel: deleted stars rendered with the same
-             StarCard shelves as the library (replay mode), lazily synced. -->
-        <DeletedStarsPanel
-          v-model:open="deletedPanelOpen"
-          @restored="onStarRestored"
-          @jump="(code) => revealStar(code, true)"
-          @play="openVideo"
-        />
+        </template>
       </div>
     </main>
 
@@ -232,6 +228,8 @@
 </template>
 
 <script setup lang="ts">
+import type { DeletedStarItem } from '~/types/api'
+
 interface HealthResponse {
   status: string
 }
@@ -244,6 +242,25 @@ const { stars, pending, error, refreshLibrary, patchStarAdded } = useStars()
 const { creators, refresh: refreshCreators } = useCreators()
 
 const deletedCodes = ref<Set<string>>(new Set())
+
+// Replay mode index (deleted-star count for the toggle pill + stats).
+// The panel fetches its own list when the mode is entered; this copy only
+// feeds the pill badge and stat row, refreshed on mount / SSE / panel changes.
+const { listDeletedStars } = useApi()
+const replayItems = ref<DeletedStarItem[]>([])
+const replayUnrestored = computed(() =>
+  replayItems.value.filter(i => !i.already_followed && !i.restored_at),
+)
+const replayUnrestoredCount = computed(() => replayUnrestored.value.length)
+async function fetchReplayIndex() {
+  try {
+    const res = await listDeletedStars({ limit: 350, includeRestored: true })
+    replayItems.value = res.items ?? []
+  } catch {
+    // Best-effort: badge/stats keep last known values.
+  }
+}
+onMounted(() => { void fetchReplayIndex() })
 // VR / multi-star works are filtered at collection time (scrapers/v2/
 // filters.py) and never reach the API. The backend orders stars by newest
 // work; "Added" reorders by follow time (added_at) on the client.
@@ -267,6 +284,13 @@ function titleTime(date?: string): number {
 }
 
 const stats = computed(() => {
+  if (starSort.value === 'replay') {
+    return [
+      { label: 'Deleted', value: replayUnrestoredCount.value.toLocaleString() },
+      { label: 'Titles then', value: replayUnrestored.value.reduce((acc, i) => acc + (i.titles_count || 0), 0).toLocaleString() },
+      { label: 'Restored', value: replayItems.value.filter(i => i.restored_at).length.toLocaleString() },
+    ]
+  }
   const titles = displayStars.value.flatMap(s => s.titles ?? [])
   const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
   return [
@@ -278,15 +302,6 @@ const stats = computed(() => {
 
 const visibleCodes = ref<Set<string>>(new Set())
 const addOpen = ref(false)
-const deletedPanelOpen = ref(false)
-
-/** Header replay button: expand the homepage panel and scroll to it. */
-function openReplayPanel() {
-  deletedPanelOpen.value = true
-  nextTick(() => {
-    document.getElementById('deleted-replay-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  })
-}
 const injectOpen = ref(false)
 const injectTarget = ref('')
 const socialOpen = ref(false)
@@ -775,6 +790,7 @@ onMounted(() => {
   unsubs.push(onServerEvent('sync.error', handleSyncError))
   unsubs.push(onServerEvent('star.added', handleStarAddedEvent))
   unsubs.push(onServerEvent('star.ready', handleStarReady))
+  unsubs.push(onServerEvent('star.deleted', () => { void fetchReplayIndex() }))
   // Injected X posts (this tab, another device, or an agent via the API).
   unsubs.push(onServerEvent('star.social', () => { refreshLibrary().catch(() => {}) }))
   // Pornographic creators live outside /api/stars — refresh their own feed.

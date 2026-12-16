@@ -1,12 +1,12 @@
 import type { Star } from '~/types/api'
 
-export type StarSort = 'works' | 'added' | 'liked'
+export type StarSort = 'works' | 'added' | 'liked' | 'replay'
 
 export const STAR_SORT_STORAGE_KEY = 'xstream.starSort'
 
 /** Parse persisted sort; unknown values fall back to newest-work order. */
 export function parseStarSort(raw: string | null | undefined): StarSort {
-  return raw === 'added' || raw === 'works' || raw === 'liked' ? raw : 'works'
+  return raw === 'added' || raw === 'works' || raw === 'liked' || raw === 'replay' ? raw : 'works'
 }
 
 export function parseAddedAt(iso: string | null | undefined): number {
@@ -53,6 +53,12 @@ export function sortStarsForDisplay(list: Star[], mode: StarSort): Star[] {
     })
     return { ...star, titles }
   })
+
+  // 'replay' shelves come from the deleted-stars API, not this list; the
+  // in-star title order above is kept and stars are not reordered here.
+  if (mode === 'replay') {
+    return sorted
+  }
 
   if (mode === 'liked') {
     const likedOnly = sorted

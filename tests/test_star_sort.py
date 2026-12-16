@@ -1,7 +1,8 @@
-"""tests/test_star_sort.py — Home shelf sort (Latest vs Added)
+"""tests/test_star_sort.py — Home shelf sort (Latest/Added/Liked/Replay)
 
-Locks parseStarSort, added_at ordering, and the SSR rule: default Latest until
-client hydration reads localStorage (prevents Added stored but Latest shown).
+Locks parseStarSort, added_at ordering, replay-mode pass-through, and the SSR
+rule: default Latest until client hydration reads localStorage (prevents
+Added stored but Latest shown).
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ const cases = [
   ['nope', 'works'],
   ['works', 'works'],
   ['added', 'added'],
+  ['liked', 'liked'],
+  ['replay', 'replay'],
 ];
 for (const [raw, want] of cases) {
   if (parseStarSort(raw) !== want) process.exit(1);
@@ -50,6 +53,8 @@ const works = sortStarsForDisplay(stars, 'works');
 if (works[0].code !== 'B') process.exit(1);
 const added = sortStarsForDisplay(stars, 'added');
 if (added[0].code !== 'A' || added[1].code !== 'B') process.exit(1);
+const replay = sortStarsForDisplay(stars, 'replay');
+if (replay[0].code !== 'B' || replay[1].code !== 'A') process.exit(1);
 console.log('ok');
 """)
     assert out == "ok"
