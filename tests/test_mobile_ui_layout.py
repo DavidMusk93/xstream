@@ -194,6 +194,25 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
             timeout=30000,
         )
 
+        # Destructive remove is low-priority and must ask for confirmation:
+        # opening the confirm sheet must not remove anything until confirmed.
+        dismiss_btn = page.locator("[data-replay-panel-card]").first.locator("[data-replay-dismiss]")
+        dismiss_btn.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
+        page.wait_for_timeout(200)
+        dismiss_btn.click()
+        confirm_dialog = page.get_by_role("dialog", name="Remove from Replay permanently?")
+        confirm_dialog.wait_for(state="visible", timeout=5000)
+        confirm_dialog.get_by_role("button", name="Cancel").click()
+        confirm_dialog.wait_for(state="hidden", timeout=3000)
+        assert page.locator("[data-replay-panel-card]").first.is_visible()
+
+        # Replay persists its list + works previews locally so a revisit can
+        # paint real cards before the network answers.
+        page.wait_for_function(
+            "() => { const raw = localStorage.getItem('xstream.replay.works.v1'); return !!localStorage.getItem('xstream.replay.list.v1') && !!raw && raw.length > 2; }",
+            timeout=10000,
+        )
+
         # Switch back to Latest (library shelves return), then Replay again (mode round-trip)
         latest_pill = page.get_by_role("radio", name="Latest")
         latest_pill.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")

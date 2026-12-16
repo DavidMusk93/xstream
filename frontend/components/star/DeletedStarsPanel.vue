@@ -1,13 +1,15 @@
 <template>
   <!-- Replay mode content: the fourth homepage shelf view (StarSortToggle
        pill), rendered in place of the library shelves. Each deleted star
-       reuses StarCard (replay mode) — the homepage expression, not a
-       second hero engine.
+       reuses StarCard (replay mode) — the same header, hairline spacing and
+       shelf language as the library, with replay metadata/actions injected
+       into StarCard's header slots (no second header row).
 
-       Virtualized: 200+ deleted stars exist, but only the cards near the
-       viewport are mounted (IntersectionObserver, ~900px margin). Unmounted
-       rows keep their measured height as a blank placeholder so the page
-       scrolls smoothly without 200 skeletons / StarCards in the DOM. -->
+       Virtualized: 200+ deleted stars exist, but only rows near the viewport
+       mount real content. Unmounted rows are a single static CSS placeholder
+       (pre-rendered card silhouette), and scroll gestures never mount/unmount
+       or fetch until they settle. Loaded works are cached locally (SWR) and
+       the top previews are prefetched while idle. -->
   <div data-replay-panel>
       <!-- Inline feedback banner -->
       <div
@@ -49,7 +51,7 @@
       <div v-if="loading && items.length === 0" class="py-16 text-center text-[14px] text-foreground-muted">
         Loading history…
       </div>
-      <div v-else-if="errorMsg" class="py-12 px-4 text-center space-y-3">
+      <div v-else-if="errorMsg && items.length === 0" class="py-12 px-4 text-center space-y-3">
         <p class="text-[14px] text-danger">{{ errorMsg }}</p>
         <button type="button" class="btn btn-sm btn-secondary" @click="fetchReplay(true)">Retry</button>
       </div>
@@ -57,58 +59,18 @@
         No deleted stars found.
       </div>
 
-      <div v-else data-replay-list class="space-y-16">
+      <div v-else data-replay-list>
         <article
           v-for="(item, idx) in filteredItems"
           :key="item.id"
           data-replay-panel-card
           :data-replay-id="item.id"
           :ref="cardRef(item.id)"
-          class="replay-row"
+          class="star-section replay-row"
           :class="{ 'replay-placeholder': !mountedIds.has(item.id) }"
-          :style="cardStyle(item.id)"
+          :style="cardStyle(item.id, idx)"
         >
           <template v-if="mountedIds.has(item.id)">
-            <!-- Per-star toolbar: deletion context + sync/dismiss. Restore
-                 lives on the StarCard header (replay mode), never duplicated. -->
-            <div class="flex items-center gap-2 px-1 mb-3 text-[12px] text-foreground-muted tabular-nums">
-              <span v-if="item.deleted_at">Deleted {{ fmtWhen(item.deleted_at) }}</span>
-              <span v-if="item.titles_count">· {{ item.titles_count }} titles then</span>
-              <span v-if="newCountFor(item.id) > 0" class="text-accent font-semibold">
-                · {{ newCountFor(item.id) }} new since
-              </span>
-              <span class="flex-1" />
-              <button
-                v-if="item.star_page_url && !item.already_followed"
-                type="button"
-                data-replay-sync
-                class="btn-icon !w-8 !h-8 bg-black/[0.05] text-foreground"
-                title="Sync latest works"
-                aria-label="Sync latest works"
-                :disabled="isWorksBusy(item.id)"
-                @click="loadWorks(item, true)"
-              >
-                <span v-if="isWorksBusy(item.id)" class="spinner w-3.5 h-3.5" />
-                <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                data-replay-dismiss
-                class="btn-icon !w-8 !h-8 text-foreground-muted hover:text-danger hover:bg-danger/10"
-                title="Remove from history"
-                aria-label="Remove from history"
-                @click="onDismiss(item)"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                </svg>
-              </button>
-            </div>
-
             <!-- Already back in the library: compact row, jump to her real shelf -->
             <div
               v-if="item.already_followed"
@@ -121,31 +83,25 @@
               </span>
               <span class="min-w-0 flex-1">
                 <span class="block text-[15px] font-bold text-foreground truncate">{{ item.name }}</span>
-                <span class="block text-[12px] text-foreground-muted font-mono truncate">{{ item.code }}</span>
+                <span class="block text-[12px] text-foreground-muted font-mono truncate">
+                  {{ item.code }}<template v-if="item.deleted_at"> · Deleted {{ fmtWhen(item.deleted_at) }}</template>
+                </span>
               </span>
               <button type="button" class="btn btn-sm btn-secondary shrink-0" @click="emit('jump', item.code)">
                 In library
               </button>
             </div>
 
-            <!-- One static node instead of a 25-node animated skeleton:
-                 works land in ~0.5-1s and replay is a scroll-heavy list. -->
-            <div
-              v-else-if="!panelStar(item.id) && !worksErrorFor(item.id)"
-              class="replay-loading-card"
-              aria-hidden="true"
-            />
-
             <div
               v-else-if="worksErrorFor(item.id)"
               class="rounded-[22px] bg-white ring-1 ring-black/[0.05] shadow-card px-4 py-10 text-center space-y-3"
             >
               <p class="text-[14px] text-danger">{{ worksErrorFor(item.id) }}</p>
-              <button type="button" class="btn btn-sm btn-secondary" @click="loadWorks(item, true)">Retry sync</button>
+              <button type="button" class="btn btn-sm btn-secondary" @click="onRetry(item)">Retry sync</button>
             </div>
 
             <StarCard
-              v-else
+              v-else-if="panelStar(item.id)"
               replay
               :star="panelStar(item.id)!"
               :index="idx"
@@ -153,10 +109,86 @@
               :action-busy="restoringCode === item.code"
               @restore="onRestore"
               @play="(hash, code, starCode) => emit('play', hash, code, starCode)"
-            />
+            >
+              <template #replay-eyebrow>
+                <span class="tabular-nums whitespace-nowrap">
+                  <template v-if="item.deleted_at">Deleted {{ fmtWhen(item.deleted_at) }}</template>
+                  <template v-if="item.deleted_at && item.titles_count"> · </template>
+                  <template v-if="item.titles_count">{{ item.titles_count }} titles</template>
+                </span>
+                <span
+                  v-if="newCountFor(item.id) > 0"
+                  class="text-accent font-semibold tabular-nums whitespace-nowrap"
+                >+{{ newCountFor(item.id) }} new</span>
+              </template>
+              <template #replay-actions>
+                <button
+                  v-if="item.star_page_url"
+                  type="button"
+                  data-replay-sync
+                  class="btn-icon !w-9 !h-9 bg-black/[0.05] text-foreground"
+                  title="Sync latest works"
+                  aria-label="Sync latest works"
+                  :disabled="isWorksBusy(item.id)"
+                  @click="onSync(item)"
+                >
+                  <span v-if="isWorksBusy(item.id)" class="spinner w-3.5 h-3.5" />
+                  <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="23 4 23 10 17 10" />
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  data-replay-dismiss
+                  class="btn-icon !w-8 !h-8 text-foreground-muted/55 hover:text-danger hover:bg-danger/10"
+                  title="Remove from replay history permanently…"
+                  aria-label="Remove from Replay history permanently"
+                  @click="askDismiss(item)"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="3 6 5 6 21 6" />
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                  </svg>
+                </button>
+              </template>
+            </StarCard>
+
+            <div v-else class="replay-loading-card" aria-hidden="true" />
           </template>
         </article>
       </div>
+
+      <!-- Destructive remove requires an explicit warning + confirmation;
+           cancel is the visually neutral choice and the delete pill stays low
+           emphasis so restoring remains the obvious action. -->
+      <Sheet
+        v-model:open="confirmOpen"
+        title="Remove from Replay permanently?"
+        subtitle="This only affects the replay history record — it cannot be undone."
+      >
+        <div v-if="confirmDismiss">
+          <p class="text-[15px] text-foreground leading-relaxed">
+            <strong>{{ confirmDismiss.name }}</strong> will be permanently removed from Delete Replay.
+          </p>
+          <p class="mt-2 text-[13px] text-foreground-muted leading-relaxed">
+            You would have to search and follow her manually if you want her back later. To put her back in the library instead, cancel and use the restore button on her shelf.
+          </p>
+          <p v-if="dismissError" class="mt-3 text-[13px] text-danger">{{ dismissError }}</p>
+        </div>
+        <div class="mt-6 flex items-center justify-end gap-2.5">
+          <button type="button" class="btn btn-secondary" data-replay-confirm-cancel @click="cancelDismiss">Cancel</button>
+          <button
+            type="button"
+            class="btn bg-danger/10 text-danger hover:bg-danger/20"
+            data-replay-confirm-dismiss
+            :disabled="dismissing"
+            @click="confirmDismissNow"
+          >
+            {{ dismissing ? 'Removing…' : 'Remove permanently' }}
+          </button>
+        </div>
+      </Sheet>
   </div>
 </template>
 
@@ -169,27 +201,35 @@ const emit = defineEmits<{
   (e: 'play', magnet: string, code: string, starCode: string): void
 }>()
 
-const { getDeletedStarWorks, restoreDeletedStar, dismissDeletedStar } = useApi()
-const { items, loading, error: errorMsg, fetchReplay } = useDeletedReplay()
+const { restoreDeletedStar, dismissDeletedStar } = useApi()
+const {
+  items,
+  loading,
+  error: errorMsg,
+  worksById,
+  fetchReplay,
+  loadWorks,
+  promotePendingWorks,
+  setScrollBusy,
+  isWorksFresh,
+  forgetWorks,
+  persistListCache,
+} = useDeletedReplay()
 
 const actionError = ref('')
 const actionNotice = ref('')
 const query = ref('')
 const hideRestored = ref(true)
 const restoringCode = ref<string | null>(null)
-
-interface WorksState {
-  loading: boolean
-  syncing: boolean
-  error: string
-  star: Star | null
-  newCount: number
-  /** Works that arrived while the user is scrolling; promoted on settle so
-   *  mid-gesture responses never swap a skeleton for a heavy StarCard. */
-  pendingStar?: Star | null
-  pendingNewCount?: number
-}
-const worksById = reactive<Record<number, WorksState>>({})
+const confirmDismiss = ref<DeletedStarItem | null>(null)
+const dismissing = ref(false)
+const dismissError = ref('')
+const confirmOpen = computed({
+  get: () => confirmDismiss.value !== null,
+  set: (val: boolean) => {
+    if (!val) confirmDismiss.value = null
+  },
+})
 
 // ── Virtualized list state ──────────────────────────────────────────
 // nearIds / fetchNearIds are plain sets fed by IntersectionObservers;
@@ -199,38 +239,60 @@ const worksById = reactive<Record<number, WorksState>>({})
 const mountedIds = reactive(new Set<number>())
 const activeId = ref<number | null>(null)
 const heights = reactive<Record<number, number>>({})
-// Measured mobile replay card height (skeleton and loaded cards are ~816px
-// at 390px width); desktop cards are shorter. Only affects off-screen
-// placeholder rows until a card is mounted once and measured.
-const estimateHeight = ref(790)
+// Measured mobile replay card height (~758px at 390px width); desktop
+// shelves are shorter. Only affects off-screen placeholder rows until a
+// card is mounted once and measured.
+const estimateHeight = ref(772)
 
-const MOUNT_MARGIN = '600px 0px'
-const FETCH_MARGIN = '300px 0px'
+const MOUNT_MARGIN = '300px 0px'
+const FETCH_MARGIN = '250px 0px'
 const FETCH_DELAY_MS = 60
 const SCROLL_SETTLE_MS = 180
 
-function stateFor(id: number): WorksState {
-  // NB: re-read through the reactive proxy — `worksById[id] ??= ...` would
-  // hand back the raw object, whose mutations never trigger a re-render.
-  if (!worksById[id]) worksById[id] = { loading: false, syncing: false, error: '', star: null, newCount: 0 }
-  return worksById[id]
+const itemById = computed(() => {
+  const map = new Map<number, DeletedStarItem>()
+  for (const item of items.value) map.set(item.id, item)
+  return map
+})
+
+interface StarCacheEntry {
+  works: DeletedStarWork[]
+  star: Star
 }
+const starCache = new Map<number, StarCacheEntry>()
+watch(items, () => starCache.clear(), { flush: 'sync' })
+
 function panelStar(id: number): Star | null {
-  return worksById[id]?.star ?? null
+  const works = worksById.value[id]?.works
+  if (!works) return null
+  const item = itemById.value.get(id)
+  if (!item) return null
+  const hit = starCache.get(id)
+  if (hit && hit.works === works) return hit.star
+  const star = toStar(item, works)
+  starCache.set(id, { works, star })
+  return star
 }
 function worksErrorFor(id: number): string {
-  return worksById[id]?.error ?? ''
+  const st = worksById.value[id]
+  if (!st || st.works) return ''
+  return st.error || ''
 }
 function newCountFor(id: number): number {
-  return worksById[id]?.newCount ?? 0
+  return worksById.value[id]?.newCount ?? 0
 }
 function isWorksBusy(id: number): boolean {
-  const st = worksById[id]
+  const st = worksById.value[id]
   return !!st && (st.loading || st.syncing)
 }
-function cardStyle(id: number) {
+// `star-section + star-section` adds a hairline + 1.5rem top padding to every
+// row after the first; the fallback height mirrors that so a placeholder and
+// the real card occupy the same vertical slot.
+function cardStyle(id: number, idx: number) {
   if (mountedIds.has(id)) return undefined
-  return { height: `${heights[id] ?? estimateHeight.value}px` }
+  const measured = heights[id]
+  const h = measured ?? (estimateHeight.value + (idx > 0 ? 25 : 0))
+  return { height: `${h}px` }
 }
 
 function btihOf(magnet?: string): string | undefined {
@@ -258,40 +320,23 @@ function toStar(item: DeletedStarItem, works: DeletedStarWork[]): Star {
   }
 }
 
-async function loadWorks(item: DeletedStarItem, refresh = false) {
-  const st = stateFor(item.id)
-  if (st.loading || st.syncing) return
-  if (refresh && st.star) st.syncing = true
-  else st.loading = true
-  st.error = ''
-  try {
-    const res = await getDeletedStarWorks(item.id, refresh)
-    const works = res.works ?? []
-    const star = toStar(item, works)
-    const count = works.filter((w) => w.is_new).length
-    if (scrollingNow && !refresh) {
-      // Keep the already-rendered skeleton; the settle handler promotes it.
-      st.pendingStar = star
-      st.pendingNewCount = count
-    } else {
-      st.star = star
-      st.newCount = count
-    }
-    if (refresh) {
-      actionNotice.value = count
-        ? `Synced ${item.name} — ${count} new title${count === 1 ? '' : 's'} since deletion`
-        : `Synced ${item.name} — no new titles since deletion`
-    }
-  } catch (e: any) {
-    const msg = e?.data?.detail || e?.message || 'Failed to load works'
-    // A failed sync keeps the loaded shelf behind a banner; a failed first
-    // load shows the per-card retry state.
-    if (refresh && st.star) actionError.value = msg
-    else st.error = msg
-  } finally {
-    st.loading = false
-    st.syncing = false
+async function onSync(item: DeletedStarItem) {
+  const res = await loadWorks(item, true)
+  if (res.skipped) return
+  if (res.ok) {
+    const count = res.newCount ?? 0
+    actionNotice.value = count
+      ? `Synced ${item.name} — ${count} new title${count === 1 ? '' : 's'} since deletion`
+      : `Synced ${item.name} — no new titles since deletion`
+    actionError.value = ''
+  } else {
+    actionError.value = res.error || 'Sync failed'
   }
+}
+
+function onRetry(item: DeletedStarItem) {
+  actionError.value = ''
+  void loadWorks(item, true)
 }
 
 // ── Visibility-gated mount + works fetch ────────────────────────────
@@ -333,16 +378,19 @@ function cardRef(id: number) {
 }
 
 function scheduleWorks(id: number) {
-  const item = items.value.find((i) => i.id === id)
+  const item = itemById.value.get(id)
   if (!item || item.already_followed) return
-  const st = worksById[id]
-  if (st && (st.loading || st.syncing || st.error || st.star)) return
+  const st = worksById.value[id]
+  if (st && (st.loading || st.syncing || st.error)) return
+  if (isWorksFresh(id)) return
   if (fetchTimers.has(id)) return
   fetchTimers.set(id, setTimeout(() => {
     fetchTimers.delete(id)
     if (scrollingNow || !fetchNearIds.has(id)) return
-    const cur = items.value.find((i) => i.id === id)
-    if (cur && !cur.already_followed) void loadWorks(cur)
+    const cur = itemById.value.get(id)
+    if (!cur || cur.already_followed) return
+    const hasWorks = !!worksById.value[id]?.works
+    void loadWorks(cur, false, { background: hasWorks })
   }, FETCH_DELAY_MS))
 }
 
@@ -377,18 +425,6 @@ function syncMounted() {
   if (active !== null && activeId.value !== active) activeId.value = active
 }
 
-function promotePendingWorks() {
-  for (const id of Object.keys(worksById)) {
-    const st = worksById[Number(id)]
-    if (st?.pendingStar) {
-      st.star = st.pendingStar
-      st.pendingStar = null
-      st.newCount = st.pendingNewCount ?? st.newCount
-      st.pendingNewCount = undefined
-    }
-  }
-}
-
 function scheduleNearFetches() {
   for (const id of fetchNearIds) scheduleWorks(id)
 }
@@ -396,6 +432,7 @@ function scheduleNearFetches() {
 /** Scroll gesture starts: stop all DOM/network churn until the scroll settles. */
 function markScrolling() {
   scrollingNow = true
+  setScrollBusy(true)
   cancelAllScheduledWorks()
   if (scrollTimer) clearTimeout(scrollTimer)
   scrollTimer = setTimeout(onScrollSettle, SCROLL_SETTLE_MS)
@@ -406,6 +443,7 @@ function markScrolling() {
 function onScrollSettle() {
   scrollTimer = null
   scrollingNow = false
+  setScrollBusy(false)
   promotePendingWorks()
   syncMounted()
   scheduleNearFetches()
@@ -413,8 +451,8 @@ function onScrollSettle() {
 
 onMounted(() => {
   if (!import.meta.client) return
-  if (window.innerWidth >= 1024) estimateHeight.value = 680
-  else if (window.innerWidth >= 640) estimateHeight.value = 740
+  if (window.innerWidth >= 1024) estimateHeight.value = 650
+  else if (window.innerWidth >= 640) estimateHeight.value = 700
 
   mountObserver = new IntersectionObserver(
     (entries) => {
@@ -459,6 +497,7 @@ onUnmounted(() => {
   fetchObserver = null
   cancelAllScheduledWorks()
   if (scrollTimer) clearTimeout(scrollTimer)
+  setScrollBusy(false)
   if (typeof window !== 'undefined') window.removeEventListener('scroll', markScrolling)
   cardEls.clear()
   refFns.clear()
@@ -503,6 +542,9 @@ async function onRestore(code: string) {
     const res = await restoreDeletedStar(item.id)
     item.restored_at = new Date().toISOString()
     item.already_followed = true
+    persistListCache()
+    starCache.delete(item.id)
+    forgetWorks(item.id)
     actionNotice.value = res.already_active
       ? `${res.name} is already in your library`
       : `Restored ${res.name} — syncing titles…`
@@ -514,18 +556,37 @@ async function onRestore(code: string) {
   }
 }
 
-async function onDismiss(item: DeletedStarItem) {
-  actionError.value = ''
+function askDismiss(item: DeletedStarItem) {
+  dismissError.value = ''
+  confirmDismiss.value = item
+}
+
+function cancelDismiss() {
+  if (dismissing.value) return
+  confirmDismiss.value = null
+}
+
+async function confirmDismissNow() {
+  const item = confirmDismiss.value
+  if (!item || dismissing.value) return
+  dismissing.value = true
+  dismissError.value = ''
   try {
     await dismissDeletedStar(item.id)
+    confirmDismiss.value = null
     items.value = items.value.filter((x) => x.id !== item.id)
-    delete worksById[item.id]
+    persistListCache()
+    forgetWorks(item.id)
     mountedIds.delete(item.id)
     nearIds.delete(item.id)
     fetchNearIds.delete(item.id)
     cancelScheduledWorks(item.id)
+    actionError.value = ''
+    actionNotice.value = `Removed ${item.name} from replay history.`
   } catch (e: any) {
-    actionError.value = e?.data?.detail || e?.message || 'Remove failed'
+    dismissError.value = e?.data?.detail || e?.message || 'Remove failed'
+  } finally {
+    dismissing.value = false
   }
 }
 
@@ -545,19 +606,40 @@ function fmtWhen(iso: string): string {
 </script>
 
 <style scoped>
-/* Off-screen/running-scroll rows are tiny empty boxes: one flat, cheap
-   surface (no inner skeleton DOM, no animation) with a fixed height so the
-   page scrolls at 60fps. Real cards mount only when the gesture settles. */
+/* Off-screen/running-scroll rows are tiny empty boxes: a single static
+   CSS-drawn card silhouette (no inner DOM, no animation) with a fixed height
+   so the page scrolls at 60fps. Real cards mount only when the gesture
+   settles. */
 .replay-row {
   content-visibility: auto;
-  contain-intrinsic-size: auto 816px;
+  contain-intrinsic-size: auto 772px;
 }
 .replay-placeholder,
 .replay-loading-card {
-  border-radius: 22px;
-  background: rgba(0, 0, 0, 0.028);
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-origin: content-box;
+  background-clip: content-box;
+  background-image:
+    linear-gradient(rgba(0, 0, 0, 0.045), rgba(0, 0, 0, 0.045)),
+    linear-gradient(rgba(0, 0, 0, 0.055), rgba(0, 0, 0, 0.055)),
+    linear-gradient(rgba(0, 0, 0, 0.04), rgba(0, 0, 0, 0.04)),
+    linear-gradient(rgba(0, 0, 0, 0.035), rgba(0, 0, 0, 0.035)),
+    linear-gradient(rgba(0, 0, 0, 0.035), rgba(0, 0, 0, 0.035));
+  background-position:
+    2px 2px,
+    2px 24px,
+    0 76px,
+    2px 332px,
+    0 402px;
+  background-size:
+    26% 10px,
+    46% 30px,
+    100% 240px,
+    70% 12px,
+    100% 150px;
 }
 .replay-loading-card {
-  height: 758px;
+  height: 772px;
 }
 </style>

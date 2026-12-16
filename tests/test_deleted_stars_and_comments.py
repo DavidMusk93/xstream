@@ -227,12 +227,29 @@ async def test_deleted_star_works_sync_preview(monkeypatch, tmp_path):
                 cover_url="https://evil.example.com/x.jpg",
                 magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:dddold", resolution="1080p")],
             ),
+            # Previously hidden by the collection filters (VR / multi-star):
+            # replay preview lifts category restrictions and keeps only the
+            # >=1080p magnet policy.
             VideoItem(
-                code="NEW-001",
-                title="Also new",
-                release_date="12/05/2026",
+                code="VR-777",
+                title="【VR】 Co-star Special",
+                release_date="12/08/2026",
+                star_count=2,
                 cover_url="https://images.ijavtorrent.com/data/covers/y.jpg",
-                magnets=[],
+                magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:eee1080", resolution="1080p", seed=10)],
+            ),
+            VideoItem(
+                code="PHOTO-550",
+                title="写真集 Gravure Special",
+                release_date="12/06/2026",
+                cover_url="https://images.ijavtorrent.com/data/covers/z.jpg",
+                magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:fff1080", resolution="1080p", seed=5)],
+            ),
+            VideoItem(
+                code="OLD-720",
+                title="Sub-1080p only",
+                release_date="01/03/2026",
+                magnets=[MagnetCandidate(magnet="magnet:?xt=urn:btih:ggg720", resolution="720p", seed=80)],
             ),
         ]
 
@@ -246,10 +263,15 @@ async def test_deleted_star_works_sync_preview(monkeypatch, tmp_path):
     assert calls[0]["known"] is None
     # Process-wide preview fetch cap is passed through as the page semaphore.
     assert calls[0]["semaphore"] is stars_router._deleted_works_sem()
-    assert res["new_count"] == 2
-    assert res["total"] == 3
+    assert res["new_count"] == 3
+    assert res["total"] == 4
 
     by_code = {w["code"]: w for w in res["works"]}
+    assert "OLD-720" not in by_code  # skipped: no >=1080p magnet
+    assert by_code["VR-777"]["is_new"] is True
+    assert by_code["VR-777"]["resolution"] == "1080p"
+    assert by_code["PHOTO-550"]["is_new"] is True
+    assert by_code["PHOTO-550"]["cover_url"].startswith("/api/search/cover?u=https%3A%2F%2Fimages.ijavtorrent.com%2F")
     new002 = by_code["NEW-002"]
     assert new002["is_new"] is True
     assert new002["magnet"] == "magnet:?xt=urn:btih:ccc1080hi"
@@ -260,16 +282,11 @@ async def test_deleted_star_works_sync_preview(monkeypatch, tmp_path):
     assert old900["is_new"] is False
     assert old900["cover_url"] is None  # invalid host: placeholder, not a 400 proxy
 
-    new001 = by_code["NEW-001"]
-    assert new001["is_new"] is True
-    assert new001["magnet"] == ""
-    assert new001["cover_url"].startswith("/api/search/cover?u=https%3A%2F%2Fimages.ijavtorrent.com%2F")
-
     # Cached second read does not refetch; refresh=1 (UI sync button) does.
     res2 = await stars_router.get_deleted_star_works(entry["id"], refresh=False)
     assert len(calls) == 1
-    assert res2["new_count"] == 2
+    assert res2["new_count"] == 3
     res3 = await stars_router.get_deleted_star_works(entry["id"], refresh=True)
     assert len(calls) == 2
-    assert res3["new_count"] == 2
+    assert res3["new_count"] == 3
     stars_router._DELETED_WORKS_CACHE.pop(url, None)

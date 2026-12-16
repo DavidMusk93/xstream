@@ -5,8 +5,9 @@
       <div class="min-w-0">
         <div class="eyebrow flex-wrap">
           <span class="transition-colors duration-500" :style="{ color: `rgb(${auraRgb})` }">{{ String((index ?? 0) + 1).padStart(2, '0') }}</span>
-          <span class="tabular-nums">{{ star.titles?.length ?? 0 }} titles</span>
-          <span v-if="starAura.careerYears" class="tabular-nums text-foreground-muted/80">{{ starAura.careerYears }}y</span>
+          <slot v-if="replay" name="replay-eyebrow" />
+          <span v-if="!replay" class="tabular-nums">{{ star.titles?.length ?? 0 }} titles</span>
+          <span v-if="!replay && starAura.careerYears" class="tabular-nums text-foreground-muted/80">{{ starAura.careerYears }}y</span>
           <div v-if="!replay" class="relative inline-flex items-center">
             <button
               type="button"
@@ -148,13 +149,13 @@
             </Teleport>
           </div>
           <a
-            v-if="star.x?.handle && !star.x.posts?.length"
+            v-if="!replay && star.x?.handle && !star.x.posts?.length"
             :href="`https://x.com/${star.x.handle}`"
             target="_blank"
             rel="noopener noreferrer"
             class="hover:text-foreground transition-colors"
           >@{{ star.x.handle }}</a>
-          <span class="h-px w-10 bg-black/10" />
+          <span v-if="!replay" class="h-px w-10 bg-black/10" />
         </div>
         <h2 class="mt-2 text-[28px] sm:text-[36px] font-bold text-foreground leading-[1.1] truncate">
           {{ star.name }}
@@ -183,22 +184,24 @@
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
           </svg>
         </button>
-        <button
-          v-else
-          type="button"
-          data-replay-restore
-          class="btn-icon bg-accent/10 text-accent hover:bg-accent hover:text-white"
-          title="Restore star"
-          aria-label="Restore star"
-          :disabled="actionBusy"
-          @click="emit('restore', star.code)"
-        >
-          <span v-if="actionBusy" class="spinner w-4 h-4" />
-          <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-          </svg>
-        </button>
+        <template v-if="replay">
+          <slot name="replay-actions" />
+          <button
+            type="button"
+            data-replay-restore
+            class="btn-icon bg-accent/10 text-accent hover:bg-accent hover:text-white"
+            title="Restore star"
+            aria-label="Restore star"
+            :disabled="actionBusy"
+            @click="emit('restore', star.code)"
+          >
+            <span v-if="actionBusy" class="spinner w-4 h-4" />
+            <svg v-else width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+          </button>
+        </template>
       </div>
     </div>
 
@@ -601,7 +604,7 @@
             <img
               v-if="title.cover_url && !thumbErrors[title.code]"
               :ref="(el) => bindThumbImgEl(title.code, el as HTMLImageElement | null)"
-              :src="thumbSrcMap[title.code] || title.cover_thumb_url || `/api/cover/${title.code}?thumb=1`"
+              :src="thumbSrcMap[title.code] || title.cover_thumb_url || (replay && title.cover_url) || `/api/cover/${title.code}?thumb=1`"
               :alt="title.code"
               loading="lazy"
               decoding="async"
@@ -1368,8 +1371,10 @@ function bindThumbImgEl(code: string, el: HTMLImageElement | null) {
 function onThumbError(title: Title, e: Event) {
   const code = title.code
   const img = e.target as HTMLImageElement
+  // Replay previews are not library titles, so /api/cover/{code} would 404;
+  // let the call site show the code placeholder instead.
   const fallback = `/api/cover/${code}?thumb=1`
-  if (!thumbFallbackTries[code] && !img.src.includes(`/api/cover/${code}`)) {
+  if (!props.replay && !thumbFallbackTries[code] && !img.src.includes(`/api/cover/${code}`)) {
     thumbFallbackTries[code] = true
     thumbSrcMap[code] = fallback
     img.src = fallback
@@ -1397,7 +1402,11 @@ function finishHeroPaint(t: Title) {
  *  only prefetch the active work (radius 0): each neighbour is an image decode
  *  and replay never needs swipe-ahead prefetch to decide on a restore. */
 function prefetchAround(idx: number) {
-  prefetchHeroNeighbors(props.star.titles ?? [], idx, props.replay ? 0 : 2)
+  // Replay preview shelves let the mounted hero <img> load on demand: it is
+  // already in the DOM, so prefetching the same URL only queues an extra
+  // decode. Library shelves keep the ±2 swipe-ahead warm-up.
+  if (props.replay) return
+  prefetchHeroNeighbors(props.star.titles ?? [], idx, 2)
 }
 
 async function onHeroSlideLoad(t: Title, e: Event) {
@@ -1449,6 +1458,9 @@ const activeIsHd = computed(() => {
 // window (±THUMB_BUFFER) and pad with spacers so the scroll width (and snap
 // positions) stay exactly as if every item were present.
 const THUMB_BUFFER = 8
+// Replay preview shelves only need a couple of rail thumbs around the
+// viewport (each mounted card otherwise carries 20 thumb img/button trees).
+const thumbBuffer = computed(() => (props.replay ? 3 : THUMB_BUFFER))
 const THUMB_IDLE_MS = 380
 const thumbScrolling = ref(false)
 const rowRef = ref<HTMLElement | null>(null)
@@ -1488,16 +1500,16 @@ function initThumbWindow() {
     return
   }
   const visible = Math.ceil(rowViewWidth.value / thumbStride.value)
-  thumbWinEnd.value = Math.min(totalN, visible + THUMB_BUFFER * 2)
+  thumbWinEnd.value = Math.min(totalN, visible + thumbBuffer.value * 2)
 }
 
 function ensureThumbIndexInWindow(idx: number) {
   const totalN = props.star.titles?.length ?? 0
   if (idx < thumbWinStart.value) {
-    thumbWinStart.value = Math.max(0, idx - THUMB_BUFFER)
+    thumbWinStart.value = Math.max(0, idx - thumbBuffer.value)
   }
   if (idx >= thumbWinEnd.value) {
-    thumbWinEnd.value = Math.min(totalN, idx + THUMB_BUFFER + 1)
+    thumbWinEnd.value = Math.min(totalN, idx + thumbBuffer.value + 1)
   }
 }
 
@@ -1508,8 +1520,8 @@ function expandThumbWindowFromScroll() {
   const left = row.scrollLeft
   const firstVisible = Math.floor(left / thumbStride.value)
   const visible = Math.ceil(rowViewWidth.value / thumbStride.value)
-  const needStart = Math.max(0, firstVisible - THUMB_BUFFER)
-  const needEnd = Math.min(totalN, firstVisible + visible + THUMB_BUFFER)
+  const needStart = Math.max(0, firstVisible - thumbBuffer.value)
+  const needEnd = Math.min(totalN, firstVisible + visible + thumbBuffer.value)
   if (needStart < thumbWinStart.value) thumbWinStart.value = needStart
   if (needEnd > thumbWinEnd.value) thumbWinEnd.value = needEnd
 }
@@ -1521,11 +1533,11 @@ function trimThumbWindowToViewport() {
   const left = row.scrollLeft
   const firstVisible = Math.floor(left / thumbStride.value)
   const visible = Math.ceil(rowViewWidth.value / thumbStride.value)
-  let start = Math.max(0, firstVisible - THUMB_BUFFER)
-  let end = Math.min(totalN, firstVisible + visible + THUMB_BUFFER)
+  let start = Math.max(0, firstVisible - thumbBuffer.value)
+  let end = Math.min(totalN, firstVisible + visible + thumbBuffer.value)
   const idx = activeIndex.value
-  start = Math.min(start, Math.max(0, idx - THUMB_BUFFER))
-  end = Math.max(end, Math.min(totalN, idx + THUMB_BUFFER + 1))
+  start = Math.min(start, Math.max(0, idx - thumbBuffer.value))
+  end = Math.max(end, Math.min(totalN, idx + thumbBuffer.value + 1))
   thumbWinStart.value = start
   thumbWinEnd.value = end
 }

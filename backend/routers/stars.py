@@ -683,12 +683,15 @@ async def get_deleted_star_works(
     deletion surface first and are flagged `is_new` without paying for the
     2-3 extra page fetches a full catalog sync does. Concurrent preview
     fetches share a process-wide semaphore so a fast scroll cannot fan out
-    into unbounded ijavtorrent traffic. Magnets are picked with the sync
-    scoring and the >=1080p policy (same as search/sink); covers prefer a
-    locally exported file and otherwise go through the validated
-    `/api/search/cover` proxy (invalid-host URLs yield None, never a broken
-    image). `refresh=1` bypasses the 10-minute preview cache (the UI's
-    sync button).
+    into unbounded ijavtorrent traffic. Preview lifts the library's
+    collection-category filters (VR, co-star/multi-star, gravure) so the user
+    sees every work of the deleted actress, but keeps the >=1080p policy:
+    only works with an eligible magnet are returned, picked with the sync
+    scoring (same as search/sink). Library sync still applies the strict
+    collection filters after a restore. Covers prefer a locally exported file
+    and otherwise go through the validated `/api/search/cover` proxy
+    (invalid-host URLs yield None, never a broken image). `refresh=1`
+    bypasses the 10-minute preview cache (the UI's sync button).
     """
     from core.db.deleted_stars import get_deleted_star
 
@@ -715,7 +718,6 @@ async def get_deleted_star_works(
     # Deferred: search.py imports this module (circular at module load).
     from backend.routers.search import proxied_cover
     from scrapers.v2.fetchers import HttpxFetcher
-    from scrapers.v2.filters import hidden_reason
     from scrapers.v2.schemas import StarConfig
     from scrapers.v2.sinks import TitleSyncSink
     from scrapers.v2.tasks.sync_titles import IJAV_PREVIEW_MAX_PAGES, fetch_star_page
@@ -740,32 +742,28 @@ async def get_deleted_star_works(
         log.warning(f"get_deleted_star_works: failed to fetch {url}: {exc}")
         raise HTTPException(status_code=502, detail="Failed to fetch actress page")
 
-    star_name = entry.get("name") or ""
-    items = [it for it in raw_items if not hidden_reason(it, [star_name], [])] or raw_items
     deleted_on = _parse_release_day((entry.get("deleted_at") or "")[:10])
 
     works: list[dict[str, Any]] = []
-    for it in items:
+    for it in raw_items:
+        # Replay preview shows every category (co-star/VR/gravure): only the
+        # >=1080p magnet policy gates a work here. No eligible magnet = skip.
+        scored = sorted(
+            it.magnets, key=lambda m: TitleSyncSink._score_magnet(m), reverse=True
+        )
+        eligible = [m for m in scored if TitleSyncSink._meets_min(m)]
+        if not eligible:
+            continue
+        best = eligible[0]
         cover = _disk_cover_url(it.code) or proxied_cover(it.cover_url)
-
-        best_magnet = ""
-        best_res = ""
-        if it.magnets:
-            scored = sorted(
-                it.magnets, key=lambda m: TitleSyncSink._score_magnet(m), reverse=True
-            )
-            eligible = [m for m in scored if TitleSyncSink._meets_min(m)]
-            best = (eligible or scored)[0]
-            best_magnet = best.magnet or ""
-            best_res = best.resolution or ""
         released_on = _parse_release_day(it.release_date)
         works.append({
             "code": it.code,
             "title": it.title or "",
             "date": it.release_date or "",
             "cover_url": cover,
-            "magnet": best_magnet,
-            "resolution": best_res,
+            "magnet": best.magnet or "",
+            "resolution": best.resolution or "",
             "is_new": bool(
                 deleted_on and released_on and released_on > deleted_on
             ),

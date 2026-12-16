@@ -206,9 +206,15 @@ Latest/Added/Liked in `StarSortToggle` (same pill language, with an
 unrestored-count badge like Liked) — not a separate sheet or page section.
 In replay mode the shelf area renders `DeletedStarsPanel.vue` instead of
 the library shelves: snapshots deduplicated by canonical actress identity
-(`core/db/deleted_stars.py`), each as a `StarCard` shelf in replay mode
-(restore button replaces unfollow; like/aura/social hidden). The stat
-row follows the mode (Deleted / Titles then / Restored):
+(`core/db/deleted_stars.py`), each as a `StarCard` shelf in replay mode.
+The same header carries everything: `replay-eyebrow` slot shows
+`Deleted … · N titles · +N new`, `replay-actions` slot adds the
+per-star sync refresh and a low-emphasis remove pill before StarCard's
+restore button; unlike/aura/X are hidden. No second toolbar row exists and
+rows use the library's `.star-section + .star-section` hairline/padding
+spacing. Removing from history opens a `Sheet` confirm warning that the
+record is permanent (cancel is the neutral button, delete stays muted).
+The stat row follows the mode (Deleted / Titles then / Restored):
 
 ```text
 list view                     detail view (per star)
@@ -270,11 +276,28 @@ Rules to preserve this:
    `asyncio.Semaphore(4)`; the 10-minute URL cache still applies.
 5. **Replay is a preview, not the library** — in `replay` mode StarCard
    skips per-cover canvas tint sampling (`getImageData`, tens of ms per
-   card on mobile CPU) and only prefetches the active hero (radius 0)
-   instead of ±2 neighbours. Palette aura remains.
-6. **Guard test** — `tests/test_mobile_ui_layout.py` asserts one list GET
-   per entry, mounted shelving <= 12, panel DOM < 2500 nodes and bounded
-   works requests; the backend test locks preview page cap + semaphore.
+   card on mobile CPU), only prefetches the active hero (radius 0) instead
+   of ±2 neighbours, and never falls back to `/api/cover/{code}` (preview
+   works are not library rows). Palette aura remains. The preview also
+   lifts the library's collection-category filters (VR, co-star/multi-star,
+   gravure): every work of the deleted actress is shown as long as it has
+   an eligible >=1080p magnet. Library sync still applies the strict
+   category filters after a restore.
+6. **Local cache + pre-render** — `useDeletedReplay` persists the deleted
+   list (`xstream.replay.list.v1`) and up to 40 loaded works previews
+   (`xstream.replay.works.v1`, 24h cap) in localStorage. A revisit hydrates
+   immediately and revalidates stale-while-revalidate (works older than the
+   backend's 10-min cache refresh silently while the card stays painted).
+   After the list lands, the first two unrestored stars' works are
+   prefetched on `requestIdleCallback` (and their first cover warmed), so
+   entering Replay already has real StarCards. Unmounted/loading rows are a
+   single static CSS-drawn card silhouette placeholder (no animated skeleton
+   DOM) so the layout is pre-rendered without paying for 200 subtrees.
+7. **Guard test** — `tests/test_mobile_ui_layout.py` asserts one list GET
+   per entry, mounted shelving <= 12, panel DOM < 2500 nodes, bounded works
+   requests, localStorage list/works cache keys, and that remove opens a
+   confirm sheet whose Cancel preserves the row; the backend test locks
+   preview page cap + semaphore + lifted category filters + >=1080p gate.
 
 ## 7. Related Files
 

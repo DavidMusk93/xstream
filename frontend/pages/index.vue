@@ -62,7 +62,7 @@
             <span class="h-px w-10 bg-black/10 max-sm:hidden" aria-hidden="true" />
           </p>
           <h1 class="rise relative mt-3 text-[40px] sm:text-[56px] font-bold text-foreground leading-[1.02]" style="--rise-delay: 0.08s">
-            Library
+            {{ starSort === 'replay' ? 'Replay' : 'Library' }}
           </h1>
           <dl
             v-if="!error"
@@ -242,12 +242,20 @@ const deletedCodes = ref<Set<string>>(new Set())
 
 // Replay mode index (deleted-star count for the toggle pill + stats).
 // Shared with DeletedStarsPanel via useDeletedReplay so one GET feeds both.
-const { items: replayItems, fetchReplay } = useDeletedReplay()
+const {
+  items: replayItems,
+  fetchReplay,
+  prefetchTopWorks,
+} = useDeletedReplay()
 const replayUnrestored = computed(() =>
   replayItems.value.filter(i => !i.already_followed && !i.restored_at),
 )
 const replayUnrestoredCount = computed(() => replayUnrestored.value.length)
-onMounted(() => { void fetchReplay(false) })
+onMounted(() => {
+  // SWR: cached list paints immediately, network revalidates in the background;
+  // then warm the top previews while idle so entering Replay is instant.
+  void fetchReplay(false).finally(() => prefetchTopWorks(2))
+})
 // VR / multi-star works are filtered at collection time (scrapers/v2/
 // filters.py) and never reach the API. The backend orders stars by newest
 // work; "Added" reorders by follow time (added_at) on the client.
