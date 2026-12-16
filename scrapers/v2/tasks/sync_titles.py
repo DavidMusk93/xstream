@@ -109,6 +109,7 @@ SUKEBEI_CANARY_QUERY = "SSIS"
 # the fresh releases, and the walk stops as soon as a page adds no unknown code.
 IJAV_SORTBY_NEWEST = "sortby=created"
 IJAV_SYNC_MAX_PAGES = 3  # ~70 newest cards per star per run
+IJAV_PREVIEW_MAX_PAGES = 1  # delete-replay preview: newest page only (~24 cards)
 IJAV_DEEP_MAX_PAGES = 40  # scripts/backfill_ijav_catalog.py
 
 

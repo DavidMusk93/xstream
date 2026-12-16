@@ -1091,7 +1091,7 @@ function goToIndex(
   if (!opts?.thumbAligned) {
     revealThumb(idx, opts?.smoothThumb !== false ? 'smooth' : 'auto')
   }
-  prefetchHeroNeighbors(props.star.titles ?? [], idx)
+  prefetchAround(idx)
   if (cacheHit && title) finishHeroPaint(title)
 }
 
@@ -1393,6 +1393,13 @@ function finishHeroPaint(t: Title) {
   heroPaintMeta = null
 }
 
+/** Prefetch neighbouring hero covers around an index. Replay preview shelves
+ *  only prefetch the active work (radius 0): each neighbour is an image decode
+ *  and replay never needs swipe-ahead prefetch to decide on a restore. */
+function prefetchAround(idx: number) {
+  prefetchHeroNeighbors(props.star.titles ?? [], idx, props.replay ? 0 : 2)
+}
+
 async function onHeroSlideLoad(t: Title, e: Event) {
   const img = e.target as HTMLImageElement
   try {
@@ -1405,16 +1412,21 @@ async function onHeroSlideLoad(t: Title, e: Event) {
   if (activeTitle.value?.code === t.code) {
     finishHeroPaint(t)
     // Defer offscreen canvas color sampling until idle so it never blocks first paint.
-    const sample = () => {
-      const sampled = sampleCoverTint(t.code, img)
-      if (sampled && activeTitle.value?.code === t.code) {
-        activeCoverTint.value = sampled
+    // Replay preview shelves skip per-cover pixel sampling entirely: canvas
+    // drawImage+getImageData costs tens of ms per card on mobile CPU, and the
+    // palette-derived aura is enough for a temporary preview shelf.
+    if (!props.replay) {
+      const sample = () => {
+        const sampled = sampleCoverTint(t.code, img)
+        if (sampled && activeTitle.value?.code === t.code) {
+          activeCoverTint.value = sampled
+        }
       }
-    }
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      ;(window as any).requestIdleCallback(sample, { timeout: 300 })
-    } else {
-      setTimeout(sample, 32)
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        ;(window as any).requestIdleCallback(sample, { timeout: 300 })
+      } else {
+        setTimeout(sample, 32)
+      }
     }
   }
 }
@@ -1563,7 +1575,7 @@ onMounted(() => {
     rowResizeObserver.observe(rowRef.value)
   }
   if (eagerHero.value || props.activeInView) {
-    prefetchHeroNeighbors(props.star.titles ?? [], activeIndex.value)
+    prefetchAround(activeIndex.value)
   }
 })
 
@@ -1571,7 +1583,7 @@ watch(
   () => props.activeInView,
   (active) => {
     if (active) {
-      prefetchHeroNeighbors(props.star.titles ?? [], activeIndex.value)
+      prefetchAround(activeIndex.value)
     }
   },
 )
@@ -1611,7 +1623,7 @@ watch(() => props.star.titles, (titles, prev) => {
 
 watch(activeIndex, (idx) => {
   ensureHeroIndexInWindow(idx)
-  prefetchHeroNeighbors(props.star.titles ?? [], idx)
+  prefetchAround(idx)
 })
 
 watch(() => activeTitle.value?.code, (code) => {

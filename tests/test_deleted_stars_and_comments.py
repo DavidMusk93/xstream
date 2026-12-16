@@ -202,7 +202,12 @@ async def test_deleted_star_works_sync_preview(monkeypatch, tmp_path):
     calls: list[dict] = []
 
     async def fake_fetch_star_page(fetcher, star, semaphore, known_codes=None, max_pages=None):
-        calls.append({"url": star.star_page_url, "max_pages": max_pages, "known": known_codes})
+        calls.append({
+            "url": star.star_page_url,
+            "max_pages": max_pages,
+            "known": known_codes,
+            "semaphore": semaphore,
+        })
         return [
             VideoItem(
                 code="NEW-002",
@@ -237,8 +242,10 @@ async def test_deleted_star_works_sync_preview(monkeypatch, tmp_path):
     res = await stars_router.get_deleted_star_works(entry["id"], refresh=False)
     assert len(calls) == 1
     assert calls[0]["url"] == url
-    assert calls[0]["max_pages"] == sync_tasks_mod.IJAV_SYNC_MAX_PAGES
+    assert calls[0]["max_pages"] == sync_tasks_mod.IJAV_PREVIEW_MAX_PAGES == 1
     assert calls[0]["known"] is None
+    # Process-wide preview fetch cap is passed through as the page semaphore.
+    assert calls[0]["semaphore"] is stars_router._deleted_works_sem()
     assert res["new_count"] == 2
     assert res["total"] == 3
 

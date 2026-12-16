@@ -207,27 +207,24 @@ unrestored-count badge like Liked) — not a separate sheet or page section.
 In replay mode the shelf area renders `DeletedStarsPanel.vue` instead of
 the library shelves: snapshots deduplicated by canonical actress identity
 (`core/db/deleted_stars.py`), each as a `StarCard` shelf in replay mode
-(restore button replaces unfollow; like/aura/social hidden). Works sync
-lazily per visible shelf (IntersectionObserver), so entering replay mode
-never fans out into one ijav fetch per star. The stat row follows the
-mode (Deleted / Titles then / Restored):
+(restore button replaces unfollow; like/aura/social hidden). The stat
+row follows the mode (Deleted / Titles then / Restored):
 
 ```text
 list view                     detail view (per star)
 ---------                     ----------------------
 GET /api/stars/deleted        GET /api/stars/deleted/{id}/works
-cover: stored URL repaired    sync-pull: fetch_star_page newest-first
-  at read time from local         (sortby=created, <=3 pages, serial)
-  exports (_disk_cover_url:     magnet: sync scoring, >=1080p policy
-  mid > thumb > plain .jpg,     cover: local export, else validated
-  incl. merged sibling codes)     /api/search/cover proxy, else NULL
-stored-but-missing file  ->     is_new: release_date > deleted_at
-  cover_url = None (placeholder,  -> "NEW" badge + sync notice, so the
-  never a broken <img>)            user sees what arrived since deletion
-                                  before deciding to restore
-                                refresh=1 bypasses the 10-min cache
-                                (panel sync button); restore re-follows
-                                  star_page_url via POST .../restore
+  (one shared store:          sync-pull: fetch_star_page newest-first
+   badge + stats + shelves     (sortby=created, <=1 page newest 24,
+   via useDeletedReplay)       shared semaphore cap 4, 10-min cache)
+cover: stored URL repaired    magnet: sync scoring, >=1080p policy
+  at read time from local     cover: local export, else validated
+  exports (_disk_cover_url:     /api/search/cover proxy, else NULL
+  mid > thumb > plain .jpg,   is_new: release_date > deleted_at
+  incl. merged sibling codes)   -> "NEW" badge + sync notice
+stored-but-missing file ->    refresh=1 bypasses the 10-min cache
+  cover_url = None               (panel sync button); restore re-follows
+  (placeholder, never broken)    star_page_url via POST .../restore
 ```
 
 Cover rules (the "images don't load" fix): a URL is only emitted when the
@@ -236,13 +233,57 @@ non-ijav hosts. Frontend `<img>` tags additionally fall back to the code
 placeholder on `@error`, so a single 502 from the cover proxy never leaves
 a permanent blank/broken cell.
 
+### Replay lazy + efficiency model (2026-12-16)
+
+Replay has 200+ deleted stars (vs ~30 library shelves), each shelf is a
+heavy `StarCard`, and each works preview hits ijavtorrent. The first
+implementation mounted every shelf with a full skeleton, fetched the
+deleted list three times per entry (index + panel mount + @changed), and
+each visible card pulled 3 ijav pages. Measured baseline -> current on a
+390x844 mobile viewport (`scripts` probes, CPU throttled 4x):
+
+| metric | before | after |
+| --- | --- | --- |
+| DOM nodes on entering Replay | 11,775 | ~490 |
+| mount skeletons (animated nodes) | 5,425 | 0 (1 static CSS node/card) |
+| first hero visible (default / 4x CPU) | 4.1s / 19.7s | ~0.5-0.8s / ~1.0-1.3s |
+| scroll p50 frame (default / 4x) | 200ms / 1000ms | 17ms / 17-33ms |
+| long tasks on enter (count / total) | 23 / 4.8s | 1-2 / <0.1s |
+| long tasks during scroll (total) | 5.9s | 0 (default) / ~0.5s (4x) |
+| /api/stars/deleted calls per entry | 3 | 1 (shared store) |
+| works page fetches per preview | up to 3 | 1 (newest page) |
+
+Rules to preserve this:
+
+1. **One shared list state** — `useDeletedReplay` (Nuxt `useState`) feeds
+   the toggle badge, stats and shelves; restore/dismiss mutate it in place.
+2. **Virtualize rows** — every deleted star renders as a fixed-height empty
+   wrapper (a single CSS surface, no inner DOM). IntersectionObservers keep
+   `nearIds` (~600px) and `fetchNearIds` (~300px).
+3. **Settle-then-mount** — a window `scroll` listener marks the gesture;
+   while scrolling nothing mounts/unmounts and no works fetch is scheduled.
+   180ms after the scroll stops, pending works are promoted, the visible
+   window mounts and fetches start. Fast scroll-through never fires a
+   request for cards that merely crossed the viewport.
+4. **Bounded works preview** — backend fetches `IJAV_PREVIEW_MAX_PAGES = 1`
+   (newest ~24 works; enough to flag `is_new`) under a process-wide
+   `asyncio.Semaphore(4)`; the 10-minute URL cache still applies.
+5. **Replay is a preview, not the library** — in `replay` mode StarCard
+   skips per-cover canvas tint sampling (`getImageData`, tens of ms per
+   card on mobile CPU) and only prefetches the active hero (radius 0)
+   instead of ±2 neighbours. Palette aura remains.
+6. **Guard test** — `tests/test_mobile_ui_layout.py` asserts one list GET
+   per entry, mounted shelving <= 12, panel DOM < 2500 nodes and bounded
+   works requests; the backend test locks preview page cap + semaphore.
+
 ## 7. Related Files
 
 | File | Responsibility |
 |---|---|
 | [`backend/routers/stars.py`](../../backend/routers/stars.py) | `delete_star` endpoint, delete-replay list/works/restore endpoints |
 | [`core/db/deleted_stars.py`](../../core/db/deleted_stars.py) | Replay snapshots, actress deduplication/merging |
-| [`frontend/components/star/DeletedStarsPanel.vue`](../../frontend/components/star/DeletedStarsPanel.vue) | Replay-mode shelves (StarCard replay mode + per-star sync) |
+| [`frontend/components/star/DeletedStarsPanel.vue`](../../frontend/components/star/DeletedStarsPanel.vue) | Virtualized replay shelves (settle-then-mount, StarCard replay mode) |
+| [`frontend/composables/useDeletedReplay.ts`](../../frontend/composables/useDeletedReplay.ts) | Shared deleted-star list state (badge + stats + shelves) |
 | [`core/db/crud.py`](../../core/db/crud.py) | `delete_star_by_code` transaction |
 | [`backend/services/torrent_engine.py`](../../backend/services/torrent_engine.py) | `remove_torrent`, `gc_orphaned_torrents`, `_enforce_cache_limit` |
 | [`backend/routers/cache.py`](../../backend/routers/cache.py) | `POST /api/cache/gc-orphans` and metrics endpoints |

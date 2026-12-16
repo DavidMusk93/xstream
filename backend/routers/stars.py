@@ -654,6 +654,20 @@ async def get_deleted_stars(
 
 _DELETED_WORKS_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 _DELETED_WORKS_TTL = 600.0
+# Preview fetches are on-demand (scrolling the replay shelves). Cap how many
+# can hit ijavtorrent at once across all clients/tabs; each request takes
+# only the newest page (IJAV_PREVIEW_MAX_PAGES), so one slot = one page fetch.
+_DELETED_WORKS_FETCH_CONCURRENCY = 4
+_DELETED_WORKS_SEMS: dict[int, asyncio.Semaphore] = {}
+
+
+def _deleted_works_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _DELETED_WORKS_SEMS.get(id(loop))
+    if sem is None:
+        sem = asyncio.Semaphore(_DELETED_WORKS_FETCH_CONCURRENCY)
+        _DELETED_WORKS_SEMS[id(loop)] = sem
+    return sem
 
 
 @router.get("/deleted/{deleted_id}/works")
@@ -661,18 +675,20 @@ async def get_deleted_star_works(
     deleted_id: int,
     refresh: bool = Query(False),
 ) -> dict[str, Any]:
-    """Sync-pull a deleted star's newest ijav works for the restore decision.
+    """Sync-pull a deleted star's latest ijav works for the restore decision.
 
-    Uses the sync pipeline's paginated newest-first fetch
-    (`fetch_star_page`, `sortby=created`, up to IJAV_SYNC_MAX_PAGES pages)
-    instead of a single arbitrary-order page 1, so titles added since the
-    deletion surface first and are flagged `is_new`. Magnets are picked with
-    the sync scoring and the >=1080p policy (same as search/sink); covers
-    prefer a locally exported file and otherwise go through the validated
+    Uses the sync pipeline's newest-first fetch (`fetch_star_page`,
+    `sortby=created`) but only the first page (`IJAV_PREVIEW_MAX_PAGES`):
+    page 1 always holds the fresh releases, so titles added since the
+    deletion surface first and are flagged `is_new` without paying for the
+    2-3 extra page fetches a full catalog sync does. Concurrent preview
+    fetches share a process-wide semaphore so a fast scroll cannot fan out
+    into unbounded ijavtorrent traffic. Magnets are picked with the sync
+    scoring and the >=1080p policy (same as search/sink); covers prefer a
+    locally exported file and otherwise go through the validated
     `/api/search/cover` proxy (invalid-host URLs yield None, never a broken
     image). `refresh=1` bypasses the 10-minute preview cache (the UI's
-    sync button); the walk stays bounded by the page cap and a serial
-    semaphore.
+    sync button).
     """
     from core.db.deleted_stars import get_deleted_star
 
@@ -702,7 +718,7 @@ async def get_deleted_star_works(
     from scrapers.v2.filters import hidden_reason
     from scrapers.v2.schemas import StarConfig
     from scrapers.v2.sinks import TitleSyncSink
-    from scrapers.v2.tasks.sync_titles import IJAV_SYNC_MAX_PAGES, fetch_star_page
+    from scrapers.v2.tasks.sync_titles import IJAV_PREVIEW_MAX_PAGES, fetch_star_page
 
     star_cfg = StarConfig(
         name=entry.get("name") or url,
@@ -716,9 +732,9 @@ async def get_deleted_star_works(
             raw_items = await fetch_star_page(
                 fetcher,
                 star_cfg,
-                asyncio.Semaphore(1),
+                _deleted_works_sem(),
                 known_codes=None,
-                max_pages=IJAV_SYNC_MAX_PAGES,
+                max_pages=IJAV_PREVIEW_MAX_PAGES,
             )
     except Exception as exc:
         log.warning(f"get_deleted_star_works: failed to fetch {url}: {exc}")

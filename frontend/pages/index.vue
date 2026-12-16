@@ -84,7 +84,6 @@
              alongside Latest/Added/Liked, same shelf language) -->
         <DeletedStarsPanel
           v-if="starSort === 'replay'"
-          @changed="fetchReplayIndex"
           @restored="onStarRestored"
           @jump="(code) => { starSort = 'works'; revealStar(code, true) }"
           @play="openVideo"
@@ -228,8 +227,6 @@
 </template>
 
 <script setup lang="ts">
-import type { DeletedStarItem } from '~/types/api'
-
 interface HealthResponse {
   status: string
 }
@@ -244,23 +241,13 @@ const { creators, refresh: refreshCreators } = useCreators()
 const deletedCodes = ref<Set<string>>(new Set())
 
 // Replay mode index (deleted-star count for the toggle pill + stats).
-// The panel fetches its own list when the mode is entered; this copy only
-// feeds the pill badge and stat row, refreshed on mount / SSE / panel changes.
-const { listDeletedStars } = useApi()
-const replayItems = ref<DeletedStarItem[]>([])
+// Shared with DeletedStarsPanel via useDeletedReplay so one GET feeds both.
+const { items: replayItems, fetchReplay } = useDeletedReplay()
 const replayUnrestored = computed(() =>
   replayItems.value.filter(i => !i.already_followed && !i.restored_at),
 )
 const replayUnrestoredCount = computed(() => replayUnrestored.value.length)
-async function fetchReplayIndex() {
-  try {
-    const res = await listDeletedStars({ limit: 350, includeRestored: true })
-    replayItems.value = res.items ?? []
-  } catch {
-    // Best-effort: badge/stats keep last known values.
-  }
-}
-onMounted(() => { void fetchReplayIndex() })
+onMounted(() => { void fetchReplay(false) })
 // VR / multi-star works are filtered at collection time (scrapers/v2/
 // filters.py) and never reach the API. The backend orders stars by newest
 // work; "Added" reorders by follow time (added_at) on the client.
@@ -790,7 +777,7 @@ onMounted(() => {
   unsubs.push(onServerEvent('sync.error', handleSyncError))
   unsubs.push(onServerEvent('star.added', handleStarAddedEvent))
   unsubs.push(onServerEvent('star.ready', handleStarReady))
-  unsubs.push(onServerEvent('star.deleted', () => { void fetchReplayIndex() }))
+  unsubs.push(onServerEvent('star.deleted', () => { void fetchReplay(true) }))
   // Injected X posts (this tab, another device, or an agent via the API).
   unsubs.push(onServerEvent('star.social', () => { refreshLibrary().catch(() => {}) }))
   // Pornographic creators live outside /api/stars — refresh their own feed.

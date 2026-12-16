@@ -75,6 +75,8 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         ])
         page = ctx.new_page()
         page.on("pageerror", lambda err: page_errors.append(str(err)))
+        deleted_requests: list[str] = []
+        page.on("request", lambda r: deleted_requests.append(r.url) if "/api/stars/deleted" in r.url else None)
         page.goto("http://127.0.0.1:3000/", wait_until="domcontentloaded", timeout=15000)
         page.wait_for_selector("[data-comment-trigger]", timeout=15000)
 
@@ -124,6 +126,7 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         replay_pill = page.get_by_role("radio", name="Replay")
         replay_pill.evaluate("el => el.scrollIntoView({ block: 'center', behavior: 'instant' })")
         page.wait_for_timeout(200)
+        list_fetches_before = sum(1 for u in deleted_requests if "/api/stars/deleted?" in u or u.endswith("/api/stars/deleted"))
         replay_pill.click()
         panel = page.locator("[data-replay-panel]")
         panel.wait_for(state="visible", timeout=10000)
@@ -142,6 +145,28 @@ def test_mobile_comment_sheet_and_delete_replay_layout():
         hero.wait_for(state="visible", timeout=30000)
         hbox = hero.bounding_box()
         assert hbox is not None and hbox["width"] >= 300 and hbox["height"] >= 200, f"Replay hero too small: {hbox}"
+
+        # Lazy + efficient guard: entering Replay reuses the shared deleted list
+        # (no extra list GET) and virtualizes the 200+ star rows — only a small
+        # handful may have DOM mounted, never all 219 heavy shelves at once.
+        list_fetches_after = sum(1 for u in deleted_requests if "/api/stars/deleted?" in u or u.endswith("/api/stars/deleted"))
+        assert list_fetches_after == list_fetches_before, (
+            f"Entering Replay should not refetch the deleted list: before={list_fetches_before}, after={list_fetches_after}"
+        )
+        replay_perf = page.evaluate("""() => {
+          const panel = document.querySelector('[data-replay-panel]')
+          const rows = [...document.querySelectorAll('[data-replay-panel-card]')]
+          return {
+            panelNodes: panel ? panel.querySelectorAll('*').length : 0,
+            mounted: rows.filter(r => r.children.length > 0).length,
+            rows: rows.length,
+          }
+        }""")
+        assert replay_perf["rows"] > 20, f"expected the replay list to render: {replay_perf}"
+        assert replay_perf["mounted"] <= 12, f"Replay mounted too many cards at once: {replay_perf}"
+        assert replay_perf["panelNodes"] < 2500, f"Replay DOM should stay small (lazy mount): {replay_perf}"
+        works_reqs = [u for u in deleted_requests if "/works" in u]
+        assert len(works_reqs) <= 8, f"Replay prefetched too many works: {len(works_reqs)}"
 
         # Swipe advances the replay shelf like a library shelf
         rail = page.locator("[data-replay-panel-card]").first.locator(".thumb-rail")
