@@ -1,10 +1,10 @@
-"""scripts/drop_hidden_titles.py — Delete VR / multi-star rows already in the DB.
+"""scripts/drop_hidden_titles.py — DEPRECATED cleanup for old VR/multi-star rows.
 
-The sync pipeline now filters hidden titles at collection time
-(scrapers/v2/filters.py), but rows synced before that filter still sit in
-the DB. This script applies the same rules offline to the stored
-title/resolution text — no refetch needed (star_count-based detection is
-covered separately by scripts/cleanup_multi_star.py, which re-fetches ijav).
+Since 2026-12-16 the library no longer restricts work categories: VR,
+co-star/omnibus and gravure titles are valid rows when they have an eligible
+>=1080p magnet. This script is disabled (refuses to run) so it cannot delete
+those rows by mistake. The rules remain in scrapers/v2/filters.py for the
+search keyword filter.
 
 Usage:
     .venv/bin/python scripts/drop_hidden_titles.py           # dry-run report
@@ -37,6 +37,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually delete (stop the backend first)")
     args = ap.parse_args()
+    print(
+        "DEPRECATED (2026-12-16): work-category restrictions were lifted — "
+        "VR / co-star / gravure titles are valid library rows now. Refusing to run.",
+        file=sys.stderr,
+    )
+    return
 
     with open(CONFIG_PATH, encoding="utf-8") as f:
         roster = json.load(f).get("stars", [])

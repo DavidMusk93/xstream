@@ -1040,8 +1040,12 @@ _MULTI_STAR_PAGE = (
 
 
 @pytest.mark.asyncio
-async def test_fetch_star_filters_multi_star_titles(monkeypatch):
-    """共演/omnibus titles (star_count > 1 on the ijav card) are dropped."""
+async def test_fetch_star_keeps_multi_star_titles(monkeypatch):
+    """Co-star/omnibus works (star_count > 1) are kept like any other category.
+
+    Library categories are unrestricted since 2026-12-16; the >=1080p magnet,
+    cover and attribution rules still gate what the sink writes.
+    """
     monkeypatch.setattr(sync_titles, "FETCH_RETRY_DELAYS", (0.0, 0.0))
     ijav_url = "https://example.com/test"
 
@@ -1056,13 +1060,13 @@ async def test_fetch_star_filters_multi_star_titles(monkeypatch):
 
     result = await fetch_star(mock_fetcher, star, asyncio.Semaphore(1), SukebeiRateLimiter())
 
-    assert [it.code for it in result] == ["SOLO-001"]
+    assert [it.code for it in result] == ["SOLO-001", "ORGY-002"]
 
 
-# ── Collection-stage visibility filter (scrapers/v2/filters.py) ──────
-# VR and multi-star works are dropped at sync time, not at display time:
-# a hidden title must never enter the DB, where it would drive /api/stars
-# ordering and every other consumer.
+# ── Visibility filter helpers (scrapers/v2/filters.py) ──────────────
+# Library sync no longer applies hidden_reason (VR / co-star / gravure are
+# allowed rows); the helper still backs the search keyword filter and the
+# deprecated cleanup scripts are disabled.
 
 def _vi(code: str, title: str = "", star_count: int = 0, res: str = "") -> VideoItem:
     magnets = [MagnetCandidate(magnet=f"magnet:?xt=urn:btih:{'0' * 40}", resolution=res)] if res else []

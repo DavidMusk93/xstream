@@ -281,8 +281,9 @@ Rules to preserve this:
    works are not library rows). Palette aura remains. The preview also
    lifts the library's collection-category filters (VR, co-star/multi-star,
    gravure): every work of the deleted actress is shown as long as it has
-   an eligible >=1080p magnet. Library sync still applies the strict
-   category filters after a restore.
+   an eligible >=1080p magnet. Library sync applies the same rule after a
+   restore: work categories are unrestricted, while the >=1080p magnet,
+   cover, blacklist and attribution checks remain.
 6. **Local cache + pre-render** — `useDeletedReplay` persists the deleted
    list (`xstream.replay.list.v1`) and up to 40 loaded works previews
    (`xstream.replay.works.v1`, 24h cap) in localStorage. A revisit hydrates

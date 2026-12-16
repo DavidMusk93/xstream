@@ -62,7 +62,6 @@ from scrapers.v2.extractors import IJavTorrentExtractor, SukebeiRssExtractor
 from scrapers.v2.sinks import TitleSyncSink, meets_min_resolution
 from scrapers.v2.schemas import VideoItem, StarConfig
 from scrapers.v2.cover_utils import download_covers_batch
-from scrapers.v2.filters import drop_hidden
 from scrapers.v2.verify import reject_misattributed
 
 log = get_logger("sync-titles")
@@ -561,26 +560,6 @@ def merge_sources(
     return items
 
 
-def _drop_hidden(
-    items: list[VideoItem],
-    star: StarConfig,
-    roster_names: list[str],
-) -> list[VideoItem]:
-    """Filter out works that must not enter the library (see filters.py).
-
-    IJavTorrentExtractor counts the /actress/ links on each card into
-    star_count — solo works have exactly 1. RSS-supplement items have
-    star_count=0 (unknown); the VR/keyword/cast-list/roster rules catch
-    their VR and omnibus leaks instead.
-    """
-    kept, dropped = drop_hidden(items, [star.name, star.jp], roster_names)
-    if dropped:
-        codes = ", ".join(f"{c}({r})" for c, r in dropped[:10])
-        more = f" +{len(dropped) - 10} more" if len(dropped) > 10 else ""
-        log.info(f"{star.name}: filtered {len(dropped)} hidden titles: {codes}{more}")
-    return kept
-
-
 def _drop_blacklisted(
     items: list[VideoItem],
     star_id: int,
@@ -645,10 +624,10 @@ async def fetch_star(
     phase B deferred RSS).
 
     One source failing degrades to the other with a loud warning; the star
-    fails only when BOTH sources fail. VR and multi-star (共演/omnibus)
-    titles are filtered out of the result.
+    fails only when BOTH sources fail. Work categories (VR, co-star/omnibus,
+    gravure) are kept; only attribution (verify.py) and the sink's >=1080p
+    magnet + cover policies gate what is written for the homepage.
     """
-    roster_names = roster_names or []
     ijav_res, rss_res = await asyncio.gather(
         fetch_star_page(fetcher, star, ijav_sem, known_codes=known_codes),
         fetch_star_rss(fetcher, star, rss_limiter),
@@ -660,11 +639,11 @@ async def fetch_star(
         raise IncompletePageError(f"both sources failed: ijav={ijav_err}; rss={rss_err}")
     if ijav_err is not None:
         log.warning(f"{star.name}: ijavtorrent unavailable ({ijav_err}), sukebei-only degraded sync")
-        return _drop_hidden(rss_res, star, roster_names)
+        return rss_res
     if rss_err is not None:
         log.warning(f"{star.name}: sukebei rss unavailable ({rss_err}), ijavtorrent-only degraded sync")
-        return _drop_hidden(ijav_res, star, roster_names)
-    return _drop_hidden(merge_sources(ijav_res, rss_res, star.name), star, roster_names)
+        return ijav_res
+    return merge_sources(ijav_res, rss_res, star.name)
 
 
 def _split_sync_items(
@@ -808,12 +787,12 @@ async def run(
                 return
             star_id_for_fetch = star_id_map.get(star.code, -1)
             try:
-                items = _drop_hidden(
-                    await fetch_star_page(
-                        fetcher, star, ijav_sem,
-                        known_codes=known_by_star.get(star_id_for_fetch, set()),
-                    ),
-                    star, roster_names,
+                # Category restrictions (VR / co-star / gravure) are lifted:
+                # every work of the star enters the diff, subject to >=1080p
+                # magnet, cover and attribution checks downstream.
+                items = await fetch_star_page(
+                    fetcher, star, ijav_sem,
+                    known_codes=known_by_star.get(star_id_for_fetch, set()),
                 )
                 # The actress page is authoritative, but keep the guard: a
                 # card that names only other actresses never belongs here.
@@ -1015,10 +994,7 @@ async def _rss_enrich_all(
                     # The source answered with usable items — reset any empty streak.
                     await db_write(db.clear_rss_empty, star_id)
 
-            merged = _drop_hidden(
-                merge_sources(ijav_by_star.get(star.code, []), rss_items, star.name),
-                star, roster_names,
-            )
+            merged = merge_sources(ijav_by_star.get(star.code, []), rss_items, star.name)
             merged = _drop_blacklisted(merged, star_id, blacklisted)
             if not merged:
                 await _emit("rss", star=star.name, done=i, total=len(stars), enriched=0, new=0)

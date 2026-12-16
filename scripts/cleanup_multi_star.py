@@ -1,10 +1,8 @@
-"""scripts/cleanup_multi_star.py — Delete existing multi-star (共演/omnibus) titles.
+"""scripts/cleanup_multi_star.py — DEPRECATED cleanup for old multi-star rows.
 
-The sync pipeline filters multi-star titles at fetch time (star_count > 1 on
-the ijavtorrent card, see sync_titles._drop_multi_star), but rows synced
-before that filter still sit in the DB. This script re-fetches each star's
-ijavtorrent page, collects codes whose card lists more than one actress,
-and deletes the matching title rows (+ their exported cover dirs).
+Since 2026-12-16 the library no longer restricts work categories: co-star /
+omnibus titles are valid rows when they have an eligible >=1080p magnet. This
+script is disabled (refuses to run) so it cannot delete them by mistake.
 
 Usage:
     .venv/bin/python scripts/cleanup_multi_star.py           # dry-run report
@@ -70,6 +68,12 @@ async def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true", help="actually delete (stop the backend first)")
     args = ap.parse_args()
+    print(
+        "DEPRECATED (2026-12-16): work-category restrictions were lifted — "
+        "co-star / omnibus titles are valid library rows now. Refusing to run.",
+        file=sys.stderr,
+    )
+    return
 
     print("fetching ijavtorrent pages...")
     multi, skipped = await collect_multi_codes()

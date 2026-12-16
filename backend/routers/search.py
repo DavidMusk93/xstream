@@ -5,12 +5,13 @@ Searches the ijavtorrent catalog (`/?searchTerm=` endpoint — the older
 returns work cards enriched with local state: in-library flag and
 per-actress followed flag.
 
-Keyword queries apply the same collection-stage filters as the sync
-pipeline (scrapers/v2/filters.py), so VR / multi-star works stay
-consistent with what a follow would actually import. Code-like queries
-are exact-match lookups: the user explicitly asked for that work, so
-filters are skipped and, when ijavtorrent has no match (its catalog has
-been sparse since the 2026-08 loss), we fall back to the sukebei RSS
+Keyword queries still apply the visibility filter (scrapers/v2/filters.py)
+so remote search hides VR / multi-star / omnibus noise; the library itself
+no longer restricts work categories (only eligible >=1080p magnets, covers
+and attribution gate stored rows). Code-like queries are exact-match
+lookups: the user explicitly asked for that work, so filters are skipped
+and, when ijavtorrent has no match (its catalog has been sparse since the
+2026-08 loss), we fall back to the sukebei RSS
 source — the same hybrid pattern as sync. sukebei items carry no cover
 or actress links, so no follow button can be offered for them.
 

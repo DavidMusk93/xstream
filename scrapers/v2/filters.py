@@ -1,21 +1,20 @@
-"""scrapers/v2/filters.py — Collection-stage visibility filter
+"""scrapers/v2/filters.py — Search keyword visibility filter (legacy rules)
 
-Decide at sync time whether a work belongs in the library at all. Hidden
-categories:
+Since 2026-12-16 the library no longer restricts work categories: homepage
+sync keeps every work (VR, co-star/omnibus/gravure) subject to the >=1080p
+magnet policy, cover requirement and attribution check. These helpers still
+back the search keyword filter (backend/routers/search.py), so remote keyword
+results hide VR/multi-star/omnibus noise. The old cleanup scripts are
+disabled (they refuse to run).
+
+Hidden categories for search keyword results:
 - VR works (【VR】/[VR] in the title, or a VR resolution tag like [8KVR])
 - Multi-star (共演/omnibus) works: ijavtorrent card actress-link count > 1,
   共演/オムニバス keywords, cast-list titles, or a title mentioning another
   rostered star
 
-Filtering here (instead of at display time) keeps the DB, /api/stars
-ordering, and every downstream consumer consistent: there is exactly one
-notion of "the star's titles". The frontend previously re-implemented this
-with matching regexes, which let hidden titles drive the star ordering
-(miru sorted by hidden omnibus MIRD-282).
-
 Recall is intentionally conservative — a false positive drops a legit solo
-work permanently, so the rules only fire on strong signals. The same module
-backs the offline cleanup script (scripts/drop_hidden_titles.py).
+work from keyword search, so the rules only fire on strong signals.
 """
 
 from __future__ import annotations

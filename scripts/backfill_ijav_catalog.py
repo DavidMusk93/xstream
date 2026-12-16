@@ -7,10 +7,10 @@ few pages per run (enough to catch releases, not the backlog). Measured
 2026-12-13: 5016 ijav codes vs 1888 stored rows across 83 stars.
 
 This script walks each star's listing deeply (newest-first), applies the same
-filters as sync (`_drop_hidden`, `_drop_blacklisted`, `_drop_misattributed`,
-`>=1080p` magnet policy), downloads covers, and writes through the normal
-`TitleSyncSink`, so the DB contract is unchanged (blacklist skips, cover
-requirements, attribution evidence).
+checks as sync (`_drop_blacklisted`, `_drop_misattributed`, `>=1080p` magnet
+policy; work categories are unrestricted), downloads covers, and writes
+through the normal `TitleSyncSink`, so the DB contract is unchanged
+(blacklist skips, cover requirements, attribution evidence).
 
 Usage:
   set -a; . /etc/xstream.env; set +a
@@ -48,7 +48,6 @@ from scrapers.v2.tasks.sync_titles import (  # noqa: E402
     COVER_DOWNLOAD_CONCURRENCY,
     IJAV_DEEP_MAX_PAGES,
     _drop_blacklisted,
-    _drop_hidden,
     _drop_misattributed,
     fetch_star_page,
 )
@@ -87,11 +86,6 @@ async def main() -> int:
         print("no matching stars in config", file=sys.stderr)
         return 2
 
-    roster_names = [
-        n for s in json.load(open(args.config, encoding="utf-8")).get("stars", [])
-        for n in (s.get("name"), s.get("jp")) if n
-    ]
-
     db.init_schema()
     conn = db._conn()
     try:
@@ -124,8 +118,11 @@ async def main() -> int:
             known = {c.upper() for sid, c in existing_codes if sid == star_id}
             known |= {c.upper() for sid, c in blacklisted if sid == star_id}
             try:
+                # Walk the full listing (bounded by --max-pages) rather than
+                # stopping at the first page of already-known codes: deep
+                # catalog pages can still hold newly allowed category works.
                 items = await fetch_star_page(
-                    fetcher, star, sem, known_codes=known, max_pages=args.max_pages
+                    fetcher, star, sem, known_codes=None, max_pages=args.max_pages
                 )
             except Exception as exc:  # noqa: BLE001 - one star must not stop the sweep
                 totals["failed"] += 1
@@ -135,7 +132,6 @@ async def main() -> int:
 
             totals["stars"] += 1
             totals["found"] += len(items)
-            items = _drop_hidden(items, star, roster_names)
             items = _drop_blacklisted(items, star_id, blacklisted)
             items = await _drop_misattributed(fetcher, star, items, existing_codes, star_id)
             new_items = [it for it in items if (star_id, it.code) not in existing_codes]
