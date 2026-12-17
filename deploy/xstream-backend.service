@@ -10,7 +10,8 @@ Slice=xstream.slice
 WorkingDirectory=/root/xstream
 Environment=PYTHONPATH=/root/xstream
 Environment=LD_PRELOAD=/lib/x86_64-linux-gnu/libjemalloc.so.2
-Environment=MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000
+Environment=PYTHONMALLOC=malloc
+Environment=MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:2
 EnvironmentFile=/etc/xstream.env
 ExecStart=/root/xstream/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --log-level info
 Restart=always

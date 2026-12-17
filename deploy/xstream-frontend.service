@@ -9,6 +9,7 @@ Slice=xstream.slice
 WorkingDirectory=/root/xstream/frontend
 Environment=NITRO_HOST=0.0.0.0
 Environment=NITRO_PORT=3000
+Environment=NODE_OPTIONS=--max-old-space-size=128
 ExecStart=/usr/bin/node .output/server/index.mjs
 Restart=always
 RestartSec=3s
