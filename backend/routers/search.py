@@ -432,7 +432,15 @@ async def _fetch_items(query: str) -> tuple[list[tuple[VideoItem, str]], list[di
                         have.add(it.code)
                         kept.append((it, "ijav"))
 
-    _items_cache[key] = (time.time(), kept, actresses)
+    now = time.time()
+    _items_cache[key] = (now, kept, actresses)
+    if len(_items_cache) > 64:
+        expired = [k for k, v in _items_cache.items() if (now - v[0]) >= _CACHE_TTL]
+        for k in expired:
+            _items_cache.pop(k, None)
+        while len(_items_cache) > 64:
+            oldest = min(_items_cache, key=lambda k: _items_cache[k][0])
+            _items_cache.pop(oldest, None)
     return kept, actresses
 
 

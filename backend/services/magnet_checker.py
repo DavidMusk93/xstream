@@ -29,7 +29,7 @@ DEFAULT_TIMEOUT_SEC = float(os.environ.get("MAGNET_CHECK_TIMEOUT", "60"))
 # A swarm with peers but slow metadata gets one grace period before being
 # declared dead — avoids killing live-but-slow swarms.
 GRACE_TIMEOUT_SEC = float(os.environ.get("MAGNET_CHECK_GRACE_TIMEOUT", "90"))
-DEFAULT_CONCURRENCY = int(os.environ.get("MAGNET_CHECK_CONCURRENCY", "32"))
+DEFAULT_CONCURRENCY = int(os.environ.get("MAGNET_CHECK_CONCURRENCY", "12"))
 POLL_INTERVAL_SEC = 0.5
 
 _HASH_RE = re.compile(r"xt=urn:btih:([0-9a-fA-F]{40})")
@@ -72,7 +72,7 @@ class MagnetChecker:
             if self._session is None:
                 session = lt.session()
                 settings = session.get_settings()
-                settings["alert_mask"] = int(lt.alert.category_t.status_notification)
+                settings["alert_mask"] = 0
                 settings["connections_limit"] = 100
                 # Metadata-only checks never download payloads; keep upload
                 # near zero so checking never competes with HTTP streaming.
@@ -201,10 +201,20 @@ class MagnetChecker:
                 except Exception:
                     log.exception("on_result callback failed")
 
-        with ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="magnet-check") as pool:
-            list(pool.map(_work, unique))
+        try:
+            with ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="magnet-check") as pool:
+                list(pool.map(_work, unique))
+        finally:
+            self.release_idle_session()
 
         return stats
+
+    def release_idle_session(self) -> None:
+        """Drop the C++ libtorrent session when idle so DHT/network threads & buffers are freed."""
+        with self._session_lock:
+            if not self._in_flight and self._session is not None:
+                self._session = None
+                log.info("magnet checker idle session released")
 
     def cancel(self) -> None:
         self._cancel.set()

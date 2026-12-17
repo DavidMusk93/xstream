@@ -8,6 +8,13 @@ use tracing_subscriber::EnvFilter;
 
 use xstream_bt::{config::Config, engine::BtEngine, http::build_router};
 
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
+#[export_name = "_rjem_malloc_conf"]
+static MALLOC_CONF: &[u8] =
+    b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:2\0";
+
 #[tokio::main]
 async fn main() {
     let filter = EnvFilter::try_from_default_env()

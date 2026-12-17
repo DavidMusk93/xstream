@@ -10,7 +10,6 @@ import random
 from typing import Protocol
 
 import httpx
-from playwright.async_api import async_playwright
 
 USER_AGENTS = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0",
@@ -106,6 +105,8 @@ class PlaywrightFetcher:
         self._browser = None
 
     async def start(self):
+        from playwright.async_api import async_playwright
+
         self._playwright = await async_playwright().start()
         self._browser = await self._playwright.chromium.launch(
             headless=self.headless,

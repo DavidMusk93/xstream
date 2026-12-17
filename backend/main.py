@@ -18,7 +18,6 @@ import time
 import uuid
 
 from backend.routers import stream_router, check_router, torrents_router, cache_router, auth_router, log_router, sync_router, track_router, stars, search, social, test_router, events_router, magnets_router, play, files_vault, notify as notify_router, comments as comments_router
-from backend.services.torrent_engine import TorrentEngine
 from core import get_logger, set_trace_id
 from core.db.connection import _conn as _db_conn
 from core.db.crud import _write_cover_to_disk as _crud_write_cover
@@ -73,13 +72,14 @@ class _DisabledLegacyEngine:
         return None
 
 
-def _get_engine() -> TorrentEngine | _DisabledLegacyEngine:
+def _get_engine():
     """Create TorrentEngine singleton (or no-op stub when xstream_bt is enabled)."""
     from backend.services import bt_client
 
     if bt_client.is_enabled():
         log.info("XSTREAM_BT_URL enabled — skipping legacy libtorrent TorrentEngine")
         return _DisabledLegacyEngine(CACHE_DIR)
+    from backend.services.torrent_engine import TorrentEngine
     return TorrentEngine(CACHE_DIR, max_size_gb=0)
 
 
@@ -146,8 +146,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # (read_video_range, find_video_state, PostgreSQL queries, libtorrent calls).
     # Default min(32, cpu+4) = 7 on a 3-core box is far too small under load.
     loop = asyncio.get_running_loop()
-    loop.set_default_executor(ThreadPoolExecutor(max_workers=32, thread_name_prefix="star-io"))
-    log.info("Thread pool scaled to 32 workers")
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=12, thread_name_prefix="star-io"))
+    log.info("Thread pool scaled to 12 workers")
 
     engine = _get_engine()
     app.state.engine = engine
@@ -408,7 +408,7 @@ async def health():
 # In-memory LRU cache: avoid repeatedly reading the same cover from disk.
 # Covers are immutable, so a modest cache dramatically reduces disk I/O.
 _cover_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-_COVER_CACHE_MAX = 200
+_COVER_CACHE_MAX = 32
 
 
 def _cover_disk_path(code_upper: str, thumb: bool = False) -> str:

@@ -701,6 +701,10 @@ impl BtEngine {
         if let Ok(mut fg) = self.last_foreground_at.write() {
             fg.remove(&hash);
         }
+        {
+            let mut yielded = self.yielded_for_playback.lock().await;
+            yielded.remove(&hash);
+        }
         if matches!(mode, PauseMode::Force) {
             let mut yielded = self.yielded_for_playback.lock().await;
             yielded.remove(&hash);
@@ -872,6 +876,10 @@ impl BtEngine {
         if let Ok(mut fg) = self.last_foreground_at.write() {
             fg.remove(&hash);
         }
+        {
+            let mut yielded = self.yielded_for_playback.lock().await;
+            yielded.remove(&hash);
+        }
         if self.session.get(id).is_none() {
             self.tracker.forget(&hash);
             if aborted_pending.is_some() {
@@ -986,6 +994,24 @@ impl BtEngine {
             if let Ok(id) = parse_torrent_id(hash) {
                 match self.session.delete(id, true).await {
                     Ok(()) => {
+                        {
+                            let mut cursors = self.seek_cursors.lock().await;
+                            cursors.remove(hash);
+                        }
+                        {
+                            let mut prewarms = self.prewarm_cursors.lock().await;
+                            prewarms.remove(hash);
+                        }
+                        if let Ok(mut offsets) = self.active_offsets.write() {
+                            offsets.remove(hash);
+                        }
+                        if let Ok(mut fg) = self.last_foreground_at.write() {
+                            fg.remove(hash);
+                        }
+                        {
+                            let mut yielded = self.yielded_for_playback.lock().await;
+                            yielded.remove(hash);
+                        }
                         self.tracker.forget(hash);
                         evicted_hashes.push(hash.clone());
                         info!(hash = %hash, "evicted cached torrent to satisfy disk quota");
